@@ -186,7 +186,8 @@ def test_notification_backends(tmp_path, monkeypatch):
     assert notify.notify("t", "m", "javascript:alert(1)").backend == "terminal-notifier"
     assert "javascript" not in Path(f"{rec}.terminal-notifier").read_text()
     (tmp_path / "bin" / "terminal-notifier").unlink()
-    evil = f'x" & do shell script "touch {tmp_path}/PWNED" & "'
+    monkeypatch.chdir(tmp_path)  # a relative path keeps the payload whole: notify cuts titles at 120 characters
+    evil = 'x" & do shell script "touch PWNED" & "'
     assert notify.notify(evil, 'msg "quoted" \\ back').backend == "osascript"
     args = Path(f"{rec}.osascript").read_text()
     assert "display notification (item 1 of argv) with title (item 2 of argv)" in args

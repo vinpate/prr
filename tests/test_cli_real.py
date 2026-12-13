@@ -207,8 +207,8 @@ def test_stage_timeout_stops_the_cli(clean_env, tmp_path, cli_bin):
     import subprocess
     import time
 
-    def running() -> int:
-        out = subprocess.run(["pgrep", "-f", str(cli_bin)], capture_output=True, text=True).stdout
+    def running() -> int:  # this process's own CLI children: other tests run theirs alongside (pytest -n)
+        out = subprocess.run(["pgrep", "-P", str(os.getpid()), "-f", str(cli_bin)], capture_output=True, text=True).stdout
         return len(out.split())
 
     seen_during: list[int] = []
