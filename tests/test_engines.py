@@ -277,6 +277,34 @@ def test_managed_stage_without_report_fails_cleanly(env, remote, gh, capsys, mon
     assert all(s["archived"] for s in server.sessions.values()) and server.files == set()
 
 
+def test_managed_stage_that_never_started_costs_nothing(env, remote, gh, capsys, monkeypatch, store):
+    server = mock_managed.start(lambda agent, session, text: {"findings": []})
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", mock_managed.url(server))
+    monkeypatch.setenv("PRR_ANTHROPIC_API_KEY", "sk-ant-test-managed")
+    monkeypatch.setenv("PRR_MODEL", "claude-unknown-1")  # agents.create answers 400: no session ever exists
+    rc, out, _ = run_cli(capsys, ["acme/mono#7", "-q", "--light", "--engine", "managed"], None, gh)
+    data = report_json(out)
+    assert rc == 1 and data["status"] == "failed" and not server.sessions
+    assert data["cost_usd"] == 0 and billing.month_to_date(store) == 0
+
+
+@pytest.mark.parametrize(("answer", "list_cost", "status", "stage_cost"), [
+    (None, "0", "idle", 0.0),  # failed, and the stopped session reported $0
+    (None, "0", "running", 0.75),  # failed, still running: a snapshot, not the final cost
+    (None, None, "idle", 0.75),  # failed, no cost reported
+    ({"findings": []}, "37", "running", 0.75),  # answered, but the session has not stopped (a timeout after report)
+])
+def test_managed_stage_cost(env, remote, gh, capsys, monkeypatch, answer, list_cost, status, stage_cost):
+    server = mock_managed.start(lambda agent, session, text: answer)  # None: the agent never calls report
+    server.list_cost, server.status = list_cost, status
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", mock_managed.url(server))
+    monkeypatch.setenv("PRR_ANTHROPIC_API_KEY", "sk-ant-test-managed")
+    _, out, _ = run_cli(capsys, ["acme/mono#7", "-q", "--light", "--engine", "managed"], None, gh)
+    data = report_json(out)
+    assert data["status"] == ("failed" if answer is None else "ok") and len(server.sessions) == 2
+    assert [s["cost_usd"] for s in data["stages"]] == [stage_cost] * 2  # $2 cap: 0.75 of it over 2 finders
+
+
 def test_repo_tarball_excludes_git_staging_and_links(tmp_path):
     import io
     import tarfile
@@ -323,13 +351,11 @@ def test_prompts_are_verbatim_except_the_bundled_skill(tmp_path):
     assert runner.build_options(spec, lambda *a: {}).verbatim_prompts is False
 
 
-def test_failed_stage_counts_its_whole_budget():
-    failed = runner.StageResult("s", ok=False)
-    runner.count_unreported_cost(failed, 0.5)
-    assert failed.cost_usd == 0.5
-    reported = runner.StageResult("s", ok=False, cost_usd=0.1)
-    runner.count_unreported_cost(reported, 0.5)
-    assert reported.cost_usd == 0.1
-    plan = runner.StageResult("s", ok=False)
-    runner.count_unreported_cost(plan, None)
-    assert plan.cost_usd == 0.0
+@pytest.mark.parametrize(("reported", "at_risk", "cost"), [
+    (0.1, 0.5, 0.1),  # the service's figure wins
+    (0.0, 0.5, 0.0),  # a reported $0 is a cost, not a missing one
+    (None, 0.5, 0.5),  # started, never reported: count the whole budget
+    (None, None, 0.0),  # never started, or no budget
+])
+def test_stage_cost(reported, at_risk, cost):
+    assert runner.stage_cost(reported, at_risk) == cost

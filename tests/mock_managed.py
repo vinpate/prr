@@ -5,7 +5,8 @@ archive. Shapes follow the SDK's own type definitions; this proves prr's request
 event loop works, not that the hosted service behaves the same way. Like the API, it rejects a model
 that is not a full model ID and a budget amount that is not whole cents, and it reports a session's
 list cost in cents. `script(agent, session, text)` returns the `report` tool input for a stage (or
-None to end without reporting).
+None to end without reporting). `list_cost` (cents, or None to leave it out) and `status` set what a
+retrieved session reports.
 """
 
 from __future__ import annotations
@@ -112,11 +113,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def _session(self, sid):
         s = self.server.sessions[sid]
-        return {"id": sid, "type": "session", "status": "idle", "environment_id": "env_1", "metadata": {},
+        cost = self.server.list_cost
+        usage = {} if cost is None else {"list_cost": {"amount": cost, "currency": "USD"}}  # cents
+        return {"id": sid, "type": "session", "status": self.server.status, "environment_id": "env_1", "metadata": {},
                 "agent": {"id": s["body"].get("agent"), "type": "agent"}, "resources": [], "vault_ids": [],
                 "created_at": NOW, "updated_at": NOW, "outcome_evaluations": [], "stats": {},
-                "async_tools": {"type": "disabled"}, "usage": {"list_cost": {"amount": "37", "currency": "USD"}},  # cents
-                "archived_at": NOW if s["archived"] else None}
+                "async_tools": {"type": "disabled"}, "usage": usage, "archived_at": NOW if s["archived"] else None}
 
     def do_GET(self):
         srv = self.server
@@ -164,5 +166,6 @@ def start(script):
     s = Server(("127.0.0.1", 0), Handler)
     s.script, s.log, s.ids = script, [], itertools.count(1)
     s.agents, s.sessions, s.files, s.acks, s.archived_agents = {}, {}, set(), [], []
+    s.list_cost, s.status = "37", "idle"
     threading.Thread(target=s.serve_forever, daemon=True).start()
     return s

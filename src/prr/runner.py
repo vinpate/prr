@@ -117,11 +117,11 @@ class StageResult:
         return {k: v for k, v in self.__dict__.items() if k != "data"}
 
 
-def count_unreported_cost(res: StageResult, budget_usd: float | None) -> None:
-    """A stage killed or crashed before reporting its cost may still have spent up to its budget: count all of it,
-    so the monthly API cap errs high, never low."""
-    if not res.ok and not res.cost_usd and budget_usd:
-        res.cost_usd = budget_usd
+def stage_cost(reported_usd: float | None, at_risk_usd: float | None) -> float:
+    """The cost to log for one stage: what the service reported, even $0. With no report, `at_risk_usd`, the most
+    the stage could have spent (its budget once it started, None before it did), so the monthly API cap errs high,
+    never low."""
+    return reported_usd if reported_usd is not None else (at_risk_usd or 0.0)
 
 
 class Runner(Protocol):
@@ -299,16 +299,20 @@ class SdkRunner:
 
         opts.stderr = keep_stderr
         res = StageResult(name=spec.name, ok=False, model=spec.model)
-        started = time.monotonic()
+        t0 = time.monotonic()
 
         texts: list[str] = []
+        reported: float | None = None
+        saw_message = False  # Claude Code sends a message before its first model request (tests/test_cli_real.py)
 
         async def consume() -> None:
+            nonlocal reported, saw_message
             async for msg in query(prompt=spec.prompt, options=opts):
+                saw_message = True
                 if isinstance(msg, AssistantMessage):
                     texts.extend(b.text for b in msg.content if hasattr(b, "text") and isinstance(b.text, str))
                 if isinstance(msg, ResultMessage):
-                    res.cost_usd = float(msg.total_cost_usd or 0.0)
+                    reported = msg.total_cost_usd
                     res.num_turns = int(msg.num_turns or 0)
                     res.session_id = msg.session_id or ""
                     res.duration_ms = int(msg.duration_ms or 0)
@@ -337,9 +341,9 @@ class SdkRunner:
                 tail = " | ".join(stderr_tail[-3:])
                 res.error = f"{type(e).__name__}: {e}"[:400] + (f" [{tail[:300]}]" if tail else "")
             res.ok = res.ok and res.data is not None
-        count_unreported_cost(res, spec.budget_usd)
+        res.cost_usd = stage_cost(reported, spec.budget_usd if saw_message and not res.ok else None)
         res.denials = denials
         if not res.duration_ms:
-            res.duration_ms = int((time.monotonic() - started) * 1000)
+            res.duration_ms = int((time.monotonic() - t0) * 1000)
         self.on_event(f"{spec.name}: {'ok' if res.ok else 'failed'} ({res.duration_ms / 1000:.0f}s, ${res.cost_usd:.3f})")
         return res

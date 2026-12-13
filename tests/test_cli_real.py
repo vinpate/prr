@@ -8,15 +8,17 @@ from outside the checkout ever reaches the model.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
 
-from prr import cli, doctor, schema
+from prr import cli, doctor, runner, schema
 from prr.runner import SdkRunner, StageSpec
 from tests import mock_api
 from tests.conftest import pr_data
@@ -97,6 +99,33 @@ def test_stage_is_confined_and_schema_round_trips(clean_env, tmp_path):
     assert len(res.denials) >= 4
     tools_offered = set(mock_api.tool_names(next(b for _, _, b in server.log if b and b.get("tools"))))
     assert {"Read", "Grep", "Glob"} <= tools_offered and not tools_offered & {"Bash", "Edit", "Write", "WebFetch", "Agent"}
+
+
+def test_cli_sends_a_message_before_its_first_model_request(clean_env, tmp_path):
+    """SdkRunner counts a failed stage's budget only once Claude Code sent a message: a stage that never sent one
+    must never have reached the model. So when the first model request arrives, the SDK must already have yielded
+    a message."""
+    from claude_agent_sdk import query
+
+    seen = threading.Event()
+    first: list[bool] = []
+
+    def script(body):
+        if not first:
+            first.append(seen.is_set())
+        return [{"type": "text", "text": "ok"}]
+
+    server = mock_api.start(script)
+    spec = StageSpec(name="probe", system_prompt="test", prompt="go", schema=None, cwd=tmp_path,
+                     model="claude-sonnet-5-5", max_turns=2, timeout=60)
+    opts = runner.build_options(spec, runner.make_path_guard(tmp_path, []), runner_for(server).extra_env)
+
+    async def consume() -> None:
+        async for _ in query(prompt="go", options=opts):
+            seen.set()
+
+    asyncio.run(asyncio.wait_for(consume(), timeout=60))
+    assert first == [True]
 
 
 def test_full_review_through_the_real_cli(clean_env, remote, gh, capsys):

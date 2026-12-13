@@ -23,7 +23,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from prr.runner import StageResult, StageSpec, count_unreported_cost
+from prr.runner import StageResult, StageSpec, stage_cost
 from prr.store import Store
 
 TOOLSET = {
@@ -191,8 +191,10 @@ class ManagedRunner:
         # the agent, its cache key and the result all use the full ID: a table update makes new agents
         spec = dataclasses.replace(spec, model=MODEL_IDS.get(spec.model, spec.model))
         res = StageResult(name=spec.name, ok=False, model=spec.model)
-        started = time.monotonic()
+        t0 = time.monotonic()
         session_id = ""
+        reported: float | None = None
+        final = False  # the session had stopped when its cost was read
         try:
             ref = spec.ref
             if ref.get("mode") != "pr" or not ref.get("repo") or not ref.get("head"):
@@ -227,14 +229,18 @@ class ManagedRunner:
             if session_id:
                 try:
                     s = await self.client.beta.sessions.retrieve(session_id)
+                    # a running session's cost is a snapshot (a timeout's interrupt lands later): not final
+                    final = getattr(s, "status", "") in ("idle", "terminated")
                     cents = getattr(getattr(getattr(s, "usage", None), "list_cost", None), "amount", None)
-                    res.cost_usd = int(cents) / 100 if cents is not None else res.cost_usd
+                    if final and cents is not None:
+                        reported = int(cents) / 100
                 except Exception:  # noqa: S110
                     pass
                 with contextlib.suppress(Exception):
                     await self.client.beta.sessions.archive(session_id)
-        count_unreported_cost(res, spec.budget_usd)
-        res.duration_ms = int((time.monotonic() - started) * 1000)
+        # nothing runs before the session exists, and one that has not stopped may still be spending
+        res.cost_usd = stage_cost(reported, spec.budget_usd if session_id and not (res.ok and final) else None)
+        res.duration_ms = int((time.monotonic() - t0) * 1000)
         self.on_event(f"{spec.name} (managed): {'ok' if res.ok else 'failed'} ({res.duration_ms / 1000:.0f}s, ${res.cost_usd:.3f})")
         return res
 

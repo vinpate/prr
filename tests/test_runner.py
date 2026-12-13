@@ -81,3 +81,32 @@ def test_path_guard(tree):
     for tool, ti, want in cases:
         assert decide(g, tool, ti, tree) == want, (tool, ti)
     assert len(log) == sum(1 for c in cases if c[2] == "deny")
+
+
+def result(cost: float | None):
+    from claude_agent_sdk import ResultMessage
+    return ResultMessage(subtype="error_during_execution", duration_ms=1, duration_api_ms=1, is_error=True,
+                         num_turns=1, session_id="s", total_cost_usd=cost)
+
+
+INIT = "init"  # stands for the SystemMessage Claude Code sends before its first model request
+
+
+@pytest.mark.parametrize(("messages", "cost"), [
+    ([], 0.0),  # Claude Code never started: nothing spent
+    ([INIT], 0.5),  # started, then crashed without a result: count the whole budget
+    ([INIT, result(0.0)], 0.0),  # reported $0
+    ([INIT, result(None)], 0.5),  # a result without a cost
+])
+def test_failed_local_stage_cost(tmp_path, monkeypatch, messages, cost):
+    import claude_agent_sdk
+
+    async def query(prompt, options):
+        for m in messages:
+            yield claude_agent_sdk.SystemMessage(subtype="init", data={}) if m == INIT else m
+        if not messages or messages[-1] == INIT:
+            raise RuntimeError("the process exited")
+
+    monkeypatch.setattr(claude_agent_sdk, "query", query)
+    res = asyncio.run(runner.SdkRunner().run(spec(tmp_path)))
+    assert not res.ok and res.cost_usd == cost
