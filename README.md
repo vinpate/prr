@@ -139,8 +139,7 @@ Plan billing is for personal use. For teams or servers, use a Console API key: `
 
 - **Prompts** are in `src/prr/prompts/*.md`. `common.md` holds the rules every reviewer shares; the others hold each focus. Edits apply at once with the editable install.
 - **Selection, caps and merging** are in `agents.py`, `findings.py` and `pipeline.py`.
-- **CI** (`.github/workflows/ci.yml`) runs ruff, zizmor and the tests as one check, `test`. zizmor runs offline, so it skips the audits that need GitHub's API, such as impostor commits behind a pinned SHA.
-- **`main`'s ruleset** is `.github/rulesets/main.json`: a commit lands only if its `test` check passed on that exact commit, and force pushes and deletion are refused. Applying it needs admin rights on the repository, and nothing keeps the live ruleset in step with the file. Import it under Settings > Rules > Rulesets, or apply it with `gh api --method POST 'repos/{owner}/{repo}/rulesets' --input .github/rulesets/main.json`, check it with `gh api 'repos/{owner}/{repo}/rules/branches/main' --jq '.[].type'`, and change or remove it with `--method PUT` or `--method DELETE` on `repos/{owner}/{repo}/rulesets/ID` (IDs from `gh api 'repos/{owner}/{repo}/rulesets'`).
+- **CI** (`.github/workflows/ci.yml`) runs ruff, zizmor and the tests as one check, `test`. `main` takes only signed commits on which `test` passed. zizmor runs offline, so it skips the audits that need GitHub's API, such as impostor commits behind a pinned SHA.
 - `make test` runs the whole suite, one pytest worker per CPU (`-n0` runs it serially; see "Test coverage"):
   - unit tests for diff parsing, finding logic, schemas, selection and config
   - end-to-end reviews with real git, a fake runner and fake gh: sanitizing, staging, base-branch rules, caps, partial and failed runs, posting payloads, branch mode
