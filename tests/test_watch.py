@@ -1,0 +1,268 @@
+"""Watcher, inbox, launchd job and notifications."""
+
+from __future__ import annotations
+
+import os
+import plistlib
+from pathlib import Path
+
+import pytest
+
+from prr import cli, launchd, notify
+from prr.config import Paths
+from tests.conftest import FakeGitHub
+
+
+def item(repo, n, title="t", author="bob", draft=False, drop_repo=False):
+    d = {"repository": {"nameWithOwner": repo}, "number": n, "title": title,
+         "url": f"https://github.com/{repo}/pull/{n}", "author": {"login": author}, "isDraft": draft}
+    if drop_repo:
+        del d["repository"]
+    return d
+
+
+def notes(env) -> list[str]:
+    return [x for x in env["notify_log"].read_text().splitlines() if x]
+
+
+def run(capsys, argv, gh, runner=None):
+    rc = cli.main(argv, gh=gh, runner=runner)
+    out = capsys.readouterr()
+    return rc, out.out, out.err
+
+
+@pytest.fixture
+def wgh(env):
+    g = FakeGitHub()
+    g.searches["review"] = [item("acme/mono", 7, "Add retry"), item("acme/mono", 8, "WIP", draft=True),
+                            item("acme/mono", 9, "mine", author="me"), item("other/repo", 3, "Other", author="zed")]
+    g.searches["assigned"] = [item("acme/mono", 7, "Add retry"), item("acme/mono", 11, "Assigned one"),
+                              item("acme/mono", 15, "no repo key", drop_repo=True)]
+    return g
+
+
+def test_baseline_dedupe_new_and_inbox(env, wgh, capsys, monkeypatch):
+    monkeypatch.setenv("PRR_WATCH_INCLUDE_ASSIGNED", "true")
+    rc, out, _ = run(capsys, ["watch", "--dry-run"], wgh)
+    assert rc == 0 and "first run: 1" in out and "waiting: 4" in out
+    assert not (Paths.from_env().db).exists() or notes(env) == []
+    rc, _, _ = run(capsys, ["watch"], wgh)
+    assert rc == 0 and len(notes(env)) == 1 and "4 PR(s) are waiting" in notes(env)[0]
+    rc, out, _ = run(capsys, ["inbox"], wgh)
+    lines = out.splitlines()
+    assert any(x.startswith("acme/mono#7") and "[review requested]" in x for x in lines)  # beats "assigned"
+    assert any(x.startswith("acme/mono#11") and "[assigned]" in x for x in lines)
+    assert "acme/mono#15" in out  # repo taken from the URL when the field is missing
+    assert "acme/mono#8" not in out and "acme/mono#9" not in out  # draft and my own PR skipped
+    run(capsys, ["watch"], wgh)
+    assert len(notes(env)) == 1  # nothing new, no notification
+    wgh.searches["review"] = [item("acme/mono", 7), item("other/repo", 3),
+                              item("acme/mono", 12, 'evil "; touch PWNED; "\ttab \x07bell')]
+    run(capsys, ["watch"], wgh)
+    n = notes(env)
+    assert len(n) == 2 and n[1].startswith("PR review requested: acme/mono#12|")
+    assert n[1].endswith("|https://github.com/acme/mono/pull/12") and "\x07" not in n[1]
+    assert not Path("PWNED").exists() and not (env["tmp"] / "PWNED").exists()
+    wgh.searches["review"], wgh.searches["assigned"] = [item("other/repo", 3)], []
+    run(capsys, ["watch"], wgh)
+    rc, out, _ = run(capsys, ["inbox"], wgh)
+    assert out.count("\n    https://") == 1  # finished PRs left the inbox
+    rc, out, _ = run(capsys, ["inbox", "clear"], wgh)
+    rc, out, _ = run(capsys, ["inbox"], wgh)
+    assert "inbox is empty" in out
+
+
+def test_filters_and_reset(env, wgh, capsys, monkeypatch):
+    monkeypatch.setenv("PRR_WATCH_INCLUDE_ASSIGNED", "true")
+    monkeypatch.setenv("PRR_WATCH_REPOS", "acme")
+    _, out, _ = run(capsys, ["watch", "--dry-run"], wgh)
+    assert "waiting: 3" in out
+    monkeypatch.setenv("PRR_WATCH_REPOS", "other/repo,acme/nothing")
+    _, out, _ = run(capsys, ["watch", "--dry-run"], wgh)
+    assert "waiting: 1" in out
+    monkeypatch.delenv("PRR_WATCH_REPOS")
+    monkeypatch.setenv("PRR_WATCH_INCLUDE_ASSIGNED", "0")
+    _, out, _ = run(capsys, ["watch", "--dry-run"], wgh)
+    assert "waiting: 2" in out
+    monkeypatch.delenv("PRR_WATCH_INCLUDE_ASSIGNED")
+    run(capsys, ["watch"], wgh)
+    run(capsys, ["watch", "--reset"], wgh)
+    run(capsys, ["watch"], wgh)
+    assert sum("are waiting" in x for x in notes(env)) == 2  # baseline again after reset
+
+
+def test_failures_leave_state_alone(env, wgh, capsys):
+    run(capsys, ["watch"], wgh)
+    db = Paths.from_env().db
+    before = db.read_bytes()
+    wgh.search_fails = True
+    rc, _, _ = run(capsys, ["watch"], wgh)
+    assert rc == 1 and db.read_bytes() == before
+    wgh.search_fails, wgh.logged_in = False, False
+    env["notify_log"].write_text("")
+    rc, _, _ = run(capsys, ["watch"], wgh)
+    rc2, _, _ = run(capsys, ["watch"], wgh)
+    assert rc == rc2 == 1 and len(notes(env)) == 1 and "login needed" in notes(env)[0]  # once a day
+
+
+def test_single_instance_lock(env, wgh, capsys):
+    import fcntl
+    lock = Paths.from_env().state / "watch.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with lock.open("w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        rc, _, _ = run(capsys, ["watch"], wgh)
+        assert rc == 0 and notes(env) == []
+    run(capsys, ["watch"], wgh)
+    assert len(notes(env)) == 1  # lock released: runs normally
+
+
+def test_auto_mode_caps(env, wgh, capsys, monkeypatch):
+    run(capsys, ["watch"], wgh)
+    calls: list[str] = []
+
+    def fake_review_pr(key, cfg, paths, gh, runner, store, **kw):
+        calls.append(key)
+
+        class Out:
+            class review:  # noqa: N801
+                status = "ok"
+            md = Path("/tmp/fake-report.md")
+        return Out()
+
+    monkeypatch.setattr("prr.app.review_pr", fake_review_pr)
+    monkeypatch.setenv("PRR_WATCH_MODE", "auto")
+    monkeypatch.setenv("PRR_WATCH_REPOS", "acme,other")
+    monkeypatch.setenv("PRR_AUTO_MAX_PER_RUN", "2")
+    for n in (40, 41, 42):
+        wgh.searches["review"].append(item("acme/mono", n, f"n{n}"))
+        wgh.prs[("acme/mono", n)] = {"changedFiles": 3}
+    env["notify_log"].write_text("")
+    run(capsys, ["watch"], wgh)
+    assert calls == ["acme/mono#40", "acme/mono#41"]
+    assert any("Review ready: acme/mono#40" in x and "file:///tmp/fake-report.md" in x for x in notes(env))
+    log = (Paths.from_env().state / "watch.log").read_text()
+    assert "per-run cap reached" in log
+    wgh.searches["review"].append(item("acme/mono", 50, "big"))
+    wgh.prs[("acme/mono", 50)] = {"changedFiles": 500}
+    calls.clear()
+    run(capsys, ["watch"], wgh)
+    assert calls == [] and "skipped acme/mono#50" in (Paths.from_env().state / "watch.log").read_text()
+
+
+def test_launchd_path_survives_tool_upgrades():
+    mise = "/Users/me/.local/share/mise/installs/gh/2/gh_2.107.0_macOS_arm64/bin/gh"
+    assert launchd.stable_dir(mise) == "/Users/me/.local/share/mise/shims"
+    assert launchd.stable_dir("/opt/homebrew/bin/gh") == "/opt/homebrew/bin"
+
+
+def test_launchd_plist_and_install(env, tmp_path, monkeypatch):
+    d = launchd.build("/Users/me/.local/bin/prr", Path("/Users/me"), Path("/Users/me/.local/state/prr"), 600)
+    raw = plistlib.dumps(d)
+    back = plistlib.loads(raw)
+    assert back["Label"] == "com.local.prr-watch" and back["ProgramArguments"] == ["/Users/me/.local/bin/prr", "watch"]
+    assert back["StartInterval"] == 600 and back["RunAtLoad"] is True
+    assert "/opt/homebrew/bin" in back["EnvironmentVariables"]["PATH"]
+    calls = tmp_path / "launchctl.calls"
+    stub = tmp_path / "launchctl"
+    stub.write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\n')
+    stub.chmod(0o755)
+    p = launchd.install(env["home"], tmp_path / "state", 300, launchctl=str(stub))
+    assert plistlib.loads(p.read_bytes())["StartInterval"] == 300
+    assert f"bootstrap gui/{os.getuid()} {p}" in calls.read_text()
+    assert launchd.uninstall(env["home"], launchctl=str(stub)) and not p.exists()
+
+
+def test_notification_backends(tmp_path, monkeypatch):
+    rec = tmp_path / "args"
+    for name in ("terminal-notifier", "osascript"):
+        s = tmp_path / "bin" / name
+        s.parent.mkdir(exist_ok=True)
+        s.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{rec}.{name}"\n')
+        s.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:/usr/bin:/bin")
+    assert notify.notify("t", "m", "https://github.com/x/y/pull/1") == notify.Delivery("terminal-notifier")
+    assert "-open\nhttps://github.com/x/y/pull/1" in Path(f"{rec}.terminal-notifier").read_text()
+    assert notify.notify("t", "m", "javascript:alert(1)").backend == "terminal-notifier"
+    assert "javascript" not in Path(f"{rec}.terminal-notifier").read_text()
+    (tmp_path / "bin" / "terminal-notifier").unlink()
+    evil = f'x" & do shell script "touch {tmp_path}/PWNED" & "'
+    assert notify.notify(evil, 'msg "quoted" \\ back').backend == "osascript"
+    args = Path(f"{rec}.osascript").read_text()
+    assert "display notification (item 1 of argv) with title (item 2 of argv)" in args
+    assert 'msg "quoted" \\ back' in args and evil in args and not (tmp_path / "PWNED").exists()
+    (tmp_path / "bin" / "osascript").write_text("#!/bin/sh\necho 'not allowed' >&2\nexit 1\n")
+    d = notify.notify("t", "m")  # a failing backend is reported, never "sent"
+    assert d.backend == "stderr" and "osascript exited 1: not allowed" in d.error
+
+def test_notify_cmd_and_test_notification(env, capsys):
+    rc, out, _ = run(capsys, ["watch", "--test-notification"], FakeGitHub())
+    assert rc == 0 and "notify_cmd" in out and "prr test|" in notes(env)[0]
+
+
+def test_watch_install_cli(env, tmp_path, monkeypatch, capsys):
+    stub = tmp_path / "bin" / "launchctl"
+    stub.parent.mkdir()
+    stub.write_text("#!/bin/sh\nexit 0\n")
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{stub.parent}:{os.environ['PATH']}")
+    rc, out, _ = run(capsys, ["watch", "install", "--interval", "120"], FakeGitHub())
+    p = launchd.plist_path(env["home"])
+    assert rc == 0 and plistlib.loads(p.read_bytes())["StartInterval"] == 120
+    rc, out, _ = run(capsys, ["watch", "uninstall"], FakeGitHub())
+    assert rc == 0 and not p.exists() and "unscheduled" in out
+
+
+def test_watch_without_launchd(env, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    rc, _, err = run(capsys, ["watch", "install"], FakeGitHub())
+    assert rc == 1 and "needs macOS" in err and not launchd.plist_path(env["home"]).exists()
+    rc, out, _ = run(capsys, ["watch", "uninstall"], FakeGitHub())
+    assert rc == 0 and "was not scheduled" in out
+
+
+def test_re_request_notifies_again(env, wgh, capsys):
+    wgh.searches["review"] = []
+    run(capsys, ["watch"], wgh)  # baseline: nothing waiting
+    wgh.searches["review"] = [item("acme/mono", 7, "Add retry")]
+    run(capsys, ["watch"], wgh)
+    wgh.searches["review"] = []  # I reviewed it: the request is gone
+    run(capsys, ["watch"], wgh)
+    wgh.searches["review"] = [item("acme/mono", 7, "Add retry")]  # the author asks again
+    run(capsys, ["watch"], wgh)
+    assert [n.split("|")[0] for n in notes(env)[1:]] == ["PR review requested: acme/mono#7"] * 2
+
+
+def test_watch_searches_every_gh_login(env, capsys):
+    from prr import watch
+    from prr.config import Config
+    from prr.store import Store
+
+    personal, work = FakeGitHub(config_dir="/gh/personal"), FakeGitHub(config_dir="/gh/work")
+    personal.searches["review"] = [item("me/side", 1, "Side")]
+    work.searches["review"] = [item("corp/vm", 20, "Dirty log"), item("me/side", 1, "Side")]
+    work.prs[("corp/vm", 20)] = {"changedFiles": 3}
+    personal.prs[("me/side", 1)] = {"changedFiles": 1}
+    store, cfg = Store(Paths.from_env().db), Config(watch_mode="auto", watch_repos=["me", "corp"])
+    store.put("baselined", "1")
+    reviewed: list[tuple[str, str]] = []
+    rc = watch.check(cfg, store, [personal, work], lambda m: None,
+                     review=lambda w: (reviewed.append((w.key, w.gh_config)), (True, "/r.md"))[1])
+    assert rc == 0 and sorted(store.seen_keys()) == ["corp/vm#20", "me/side#1"]
+    assert ("corp/vm#20", "/gh/work") in reviewed and ("me/side#1", "/gh/personal") in reviewed  # each by its own login
+    work.search_fails = True  # one login failing must not look like "nothing waiting" and forget the other's PRs
+    assert watch.check(cfg, store, [personal, work], lambda m: None) == 1
+    assert sorted(store.seen_keys()) == ["corp/vm#20", "me/side#1"]
+
+
+def test_github_login_folder_reaches_gh(monkeypatch):
+    from prr.github import GitHub
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen.update(kw.get("env") or {})
+        return type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    monkeypatch.setattr("prr.github.subprocess.run", fake_run)
+    GitHub().for_config("/gh/work").auth_ok()
+    assert seen.get("GH_CONFIG_DIR") == "/gh/work"

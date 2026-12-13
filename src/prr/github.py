@@ -1,0 +1,93 @@
+"""Everything GitHub goes through the gh CLI and your existing gh login."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from prr.gitops import valid_repo
+
+PR_FIELDS = "number,title,body,url,author,baseRefName,baseRefOid,headRefOid,isDraft,state,changedFiles,additions,deletions,labels"
+SEARCH_FIELDS = "repository,number,title,url,author,isDraft,updatedAt,labels"
+_URL = re.compile(r"^https://github\.com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/pull/([0-9]+)(?:/.*)?$")
+
+
+class GhError(RuntimeError):
+    pass
+
+
+def parse_target(target: str, default_repo: str | None) -> tuple[str, int]:
+    """'123', 'owner/repo#123' or a PR URL -> (repo, number). Raises ValueError."""
+    t = target.strip()
+    if t.startswith("https://"):
+        m = _URL.match(re.split(r"[?#]", t, maxsplit=1)[0])
+        if not m:
+            raise ValueError(f"not a pull request URL: {target}")
+        repo, num = f"{m.group(1)}/{m.group(2)}", m.group(3)
+    elif "#" in t:
+        repo, num = t.split("#", 1)
+    else:
+        repo, num = default_repo or "", t
+    if not num.isdigit():
+        raise ValueError(f"bad pull request number: {num!r}")
+    if not repo:
+        raise ValueError(f"cannot tell which repo PR {num} belongs to: use owner/repo#{num} or -R owner/repo")
+    if not valid_repo(repo):
+        raise ValueError(f"bad repository name: {repo!r}")
+    return repo, int(num)
+
+
+@dataclass
+class GitHub:
+    gh: str = "gh"
+    config_dir: str = ""  # GH_CONFIG_DIR of this login; "" = whatever the environment selects
+
+    def for_config(self, config_dir: str) -> GitHub:
+        """The same client signed in through another gh config folder (another token or account)."""
+        return replace(self, config_dir=config_dir)
+
+    def _run(self, *args: str, input_text: str | None = None, check: bool = True) -> subprocess.CompletedProcess:
+        env = {**os.environ, "GH_CONFIG_DIR": self.config_dir} if self.config_dir else None
+        p = subprocess.run([self.gh, *args], capture_output=True, text=True, input=input_text, env=env,
+                           stdin=None if input_text is not None else subprocess.DEVNULL)
+        if check and p.returncode != 0:
+            raise GhError(f"gh {' '.join(args[:2])} failed: {(p.stderr or p.stdout).strip()[:300]}")
+        return p
+
+    def auth_ok(self) -> bool:
+        return self._run("auth", "status", check=False).returncode == 0
+
+    def whoami(self) -> str:
+        return self._run("api", "user", "-q", ".login").stdout.strip()
+
+    def repo_of_cwd(self) -> str | None:
+        p = self._run("repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner", check=False)
+        if p.returncode != 0:
+            return None
+        return p.stdout.strip() or None
+
+    def pr_view(self, repo: str, number: int) -> dict:
+        p = self._run("pr", "view", str(number), "-R", repo, "--json", PR_FIELDS)
+        data = json.loads(p.stdout)
+        if not str(data.get("url", "")).startswith("https://github.com/"):
+            raise GhError(f"unexpected PR url from gh: {data.get('url')!r}")
+        return data
+
+    def clone_bare(self, repo: str, dest: Path) -> None:
+        self._run("repo", "clone", repo, str(dest), "--", "--bare", "--filter=blob:none", "--quiet")
+
+    def search(self, flag: str) -> list[dict]:
+        p = self._run("search", "prs", flag, "--state=open", "-L", "50", "--json", SEARCH_FIELDS)
+        return json.loads(p.stdout or "[]")
+
+    def create_review(self, repo: str, number: int, payload: dict) -> tuple[bool, str]:
+        p = self._run("api", "-X", "POST", f"repos/{repo}/pulls/{number}/reviews", "--input", "-",
+                      input_text=json.dumps(payload), check=False)
+        return p.returncode == 0, (p.stderr or p.stdout).strip()[:400]
+
+    def comment(self, repo: str, number: int, body_file: Path) -> None:
+        self._run("pr", "comment", str(number), "-R", repo, "--body-file", str(body_file))

@@ -1,0 +1,176 @@
+# prr
+
+Reviews the pull requests that ask for your review, and your own branch before you open a PR, with read-only Claude reviewers. A PR is untrusted input: reviewers read only a sanitized copy of it and never run its code.
+
+```
+prr 123                       # review a PR (same as: prr review 123)
+prr branch                    # review your branch before you open the PR
+prr post 123                  # turn the saved review into a PENDING GitHub review (no new Claude run)
+prr watch install             # desktop notification when a PR asks for your review
+prr stats                     # what reviews cost and found
+```
+
+## Engines and billing
+
+| Engine | Where it runs | Paid from | When to use it |
+|---|---|---|---|
+| `prr` (default) | your Mac: specialists (correctness, security, tests, architecture) in parallel, then a verifier | `plan` or `api` | everyday reviews |
+| `code-review` | your Mac: Claude Code's own bundled `/code-review` finds; prr's verifier checks | `plan` or `api` | compare with Anthropic's maintained reviewer |
+| `managed` | Anthropic's cloud: the same specialists and verifier as Claude Managed Agents sessions (beta), no network, code uploaded | `api` only | untrusted PRs, or keeping work off your laptop |
+
+Billing modes:
+- **`plan`**: your Claude login, which uses your Claude Code usage limits. This is the default for reviews you start.
+- **`api`**: a Console API key. It never touches your Claude Code limits. Anthropic describes Max plans as including monthly API credits for the linked Console organization that are spent first; prr has not verified this, so check Console > Billing after your first API review. This is the default for watcher auto reviews (it falls back to `plan` when there is no key or the key command fails) and is required for `managed`.
+- **Spend guards:**
+  - `api_max_usd_per_review` (default $2) caps each review, split across its stages.
+  - `api_monthly_cap_usd` (default $90) stops API-billed reviews for the month. Keep it under the monthly spend limit you set in the Console: that limit is the only hard stop. prr's caps are client-side estimates from its own log; a stage that times out or crashes counts at its whole budget share, and two reviews that start at the same moment can each see the same remaining amount.
+  - Managed sessions also get a server-side budget cap.
+  - `prr stats` shows month-to-date API spend.
+
+API billing is optional. Set `PRR_ANTHROPIC_API_KEY` in prr's environment (with 1Password, for example, `op run --env-file <env file> -- prr 123 --billing api`), or set `api_key_cmd`, a command that prints the key, run without a shell. prr never stores the key and hands it only to that review's Claude processes. A key command that fails from launchd (1Password locked, a Keychain dialog) makes watcher auto reviews fall back to `plan`, with a line in the watcher log.
+Create the key in Console > Keys.
+
+Examples: `prr 123` (prr engine, plan billing) · `prr 123 --billing api` · `prr 123 --engine code-review` · `prr 123 --engine managed`.
+
+## How it works
+
+```
+gh + git ──► throwaway checkout of the PR head ──► sanitize ──► stage .pr-review/ (diffs per area,
+             (cached blobless clone)                            rules from the BASE commit, PR text)
+                                                                      │
+             ┌────────────── code picks the reviewers ◄───────────────┘
+             ▼
+   correctness ─┐
+   security    ─┼─ in parallel, each a separate Claude run with Read/Grep/Glob only,
+   tests       ─┤  returning schema-checked JSON (the SDK validates and re-prompts)
+   architecture─┘
+             │  code: drop unsafe paths, enforce scope from the diff, cap per reviewer
+             ▼
+   verifier (batches of 8, in parallel) tries to refute each finding ──► schema-checked verdicts
+             │  code: drop refuted / low confidence, dedupe nearby lines, rank, cap, anchor to hunks
+             ▼
+   report.md (for you) + report.json (for post/show/stats) + a row in the cost log
+```
+
+Claude makes the judgment calls. Everything else is plain, tested Python: which reviewers run, ordering, budgets, deduplication, ranking, caps, whether a line can carry a GitHub comment, and the comment text itself.
+
+Reviewers are chosen per change. Correctness and security always run. Tests joins when code files changed. Architecture joins when the change spans more than one package (test, doc and CI folders don't count) or touches a contract-like file (exports, `package.json`, schemas, migrations, routes, protobuf). Changes of up to 40 lines get only the first two. Override with `--light`, `--deep` or `--agents correctness,tests`.
+
+If a verifier batch fails, its findings are not dropped: the report lists them under "Not verified" as leads, and `prr post` never posts them.
+
+## How the code-review and managed engines work
+
+- **`code-review`.** The bundled `/code-review` runs at high effort in prr's sanitized checkout and reads the change through `git diff`/`show`/`grep`. Bash runs single git commands from a fixed list of read-only subcommands, each with a fixed list of options (`SAFE_GIT_OPTS` in `runner.py`); any other option, an abbreviation, shell syntax or a path outside the checkout is refused. The guard was tested with the real binary against a mock API. `/code-review` has no verification step of its own, so prr's verifier runs after it (`verify = false` turns that off).
+- **`managed`.** Claude Managed Agents (beta) is Anthropic's hosted agent service: you define an agent (model, system prompt, tools) once, then open sessions that run it in a cloud sandbox. prr's design is based on Anthropic's [PR-review cookbook](https://platform.claude.com/cookbook/managed-agents-cma-review-pull-requests):
+  - every built-in tool is off and only read/grep/glob/bash are enabled, inside a sandbox with no network
+  - the sanitized checkout and the staged review files are uploaded with the Files API (Anthropic's file storage, mounted read-only into the session), so no GitHub token is involved (`managed_source = "github"` has the sandbox check out the commit from GitHub instead)
+  - answers arrive through `report`, a tool prr defines whose input schema is the stage's output schema, so the answer is structured like a local run's
+  - each session has a dollar budget and is interrupted on timeout, then archived, and the uploads are deleted afterwards
+  - the cloud environment and one agent per stage type are created once and reused. Repo rules are not part of the agent: they travel in each session's first message, and sessions are archived. `prr managed cleanup` archives the agents
+
+## Set up
+
+Reviews run on Linux and macOS. The watcher (`prr watch install`) needs macOS: it schedules itself with launchd.
+
+1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and [gh](https://github.com/cli/cli#installation) (`apt install gh` or `brew install gh`), then `gh auth login`. Make sure `claude` is logged in with your Claude account. The SDK ships its own copy of Claude Code, which uses the same login. On macOS, `brew install terminal-notifier` lets a click on a notification open the PR.
+2. In this folder run `make install`. It installs the `prr` command with uv (editable, so changes here apply at once). Without make: `uv tool install .`
+3. Run `make doctor`, then `make smoke`. The smoke test makes one short real Claude call (about $0.02 of plan usage). It checks the login, the schema and the path guard on your machine by reading one file inside a temp checkout and trying one outside, which must be blocked. Do this before your first review.
+4. Optional, macOS: `make watch-install` for notifications (checks every 10 minutes), and `make skill` to get `/prr 123` inside Claude Code.
+5. Optional: `prr config --init` writes `~/.config/prr/config.toml`. Put your personal all-repos rules in `~/.config/prr/REVIEW.md`.
+
+## Use it
+
+| Command | What it does |
+|---|---|
+| `prr 123`, `prr acme/mono#123`, `prr <PR URL>` | review a PR (`-R owner/repo` when you give only a number) |
+| `prr branch [--base main]` | review your branch's commits (commit first; uncommitted work is not reviewed) |
+| `--light` / `--deep` / `--agents a,b` | 2 reviewers / all 4 / exactly these |
+| `--model claude-opus-5-5` | model for every stage of this run |
+| `--post pending` | after the review, create a PENDING review with inline comments that only you can see |
+| `--post comment -y` | one plain PR comment under your account (asks first without `-y`) |
+| `prr post 123 [--comment]` | post the saved review; refuses if the PR got new commits since |
+| `prr show 123 [--json]` | print the latest saved review |
+| `prr inbox [clear]` | PRs the watcher found waiting for you |
+| `prr watch [--dry-run\|--reset\|--test-notification]` | one check (what launchd runs) |
+| `prr stats [--days 30]` | count, cost and findings from the local log |
+| `prr managed cleanup` | archive the cloud agents the managed engine created |
+
+Reports live in `~/.local/share/prr/reviews/` as `<repo>-<pr>-<sha>.md` and `.json`. A pending review is only visible to you: open the PR, delete the comments you disagree with, then submit it yourself.
+
+## How it stays safe
+
+A pull request is untrusted input. The confinement items below were checked with the real Claude Code binary against a mock API (see "Test coverage"):
+
+- **No config from the PR.** Every `.claude/`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md` is deleted from the checkout, so a PR cannot add hooks, MCP servers, skills or instructions. On top of that, each stage runs with `setting_sources=[]`.
+- **No symlinks.** Every symlink in the checkout is deleted. A link such as `notes.md -> ~/.ssh/id_ed25519` would otherwise let a read leave the checkout.
+- **Reads stay inside the checkout.** The only tools are Read, Grep and Glob, with no allow rules and `permission_mode="dontAsk"`. Claude Code then allows reads inside the working directory and denies everything else. A PreToolUse hook also denies any other tool and any path that resolves outside the checkout. **A bare `Read` allow rule would let it read any file on your machine; the tests check that this stays out.**
+- **No connectors or memory.** Strict MCP config, claude.ai connectors and auto memory are switched off for review runs.
+- **Rules come from the base commit.** `REVIEW.md`, `CLAUDE.md` and `AGENTS.md` for the changed directories are read from the base, never from the PR, and go into the system prompt as trusted rules. Diffs and PR text are data the reviewers read through tools.
+- **Billing.** `ANTHROPIC_API_KEY` is always removed from the environment, so `plan` reviews use your Claude login. Only `--billing api` hands a key to Claude, and `keep_api_key = true` lets that mode read it from `ANTHROPIC_API_KEY`.
+- **Posting.** Comments are built by code from finding fields, with @mentions, raw HTML and remote images neutralized. Only findings on lines inside the diff are attached. No `event` is sent, so the review stays PENDING.
+- **Blocked calls are reported.** If a reviewer tries to leave the checkout, the report warns about it, because that can be a sign of prompt injection in the change.
+
+What this does not give you: an OS sandbox. A PR can still steer the model's text, for example toward "no findings". Treat findings as leads and "No findings" as "nothing found", not "safe". For PRs from strangers on a machine with sensitive files, run prr in a VM or container.
+
+## Usage and limits
+
+Plan-billed reviews use your Claude plan's limits, shared with your other Claude Code use. A review is one to four specialist runs plus one verifier run per 8 candidates. `prr stats` shows the real numbers from your own runs. The cost figures are the SDK's client-side estimate; on a Claude plan they measure usage, not a bill. Limits: `stage_max_turns` (30), `stage_timeout` (15 min per stage), `max_budget_usd` (off; when set, it is split across stages). Diffs are capped per file, per area and per PR, and anything skipped is listed under "Not reviewed". Lockfiles, generated, vendored and built paths are excluded from review and listed under "Not reviewed".
+
+The watcher is a user LaunchAgent that runs `prr watch` every 10 minutes while you are logged in, and catches up after sleep. It asks GitHub, through `gh`, for open PRs that request your review (set `watch_include_assigned = true` to add PRs assigned to you), limited to `watch_repos` when set. It reads the first 50 results and sends one notification per review request; a new request after you review notifies again. `prr inbox` lists the PRs still waiting. If you keep separate `gh` logins (a `GH_CONFIG_DIR` per org, for example set by mise in that org's folder), list every config folder in `watch_gh_configs`, your default `~/.config/gh` included: launchd never enters those folders, so the watcher searches with each login itself, and an auto review uses the login that found the PR. The default `notify` mode costs no Claude usage. `watch_mode = "auto"` also reviews new PRs, but only in repos named in `watch_repos` (it refuses to start without them), at most `auto_max_per_run` (2) per check and `auto_max_files` (60) files each. For reviews while your laptop is closed, use a Claude Code cloud scheduled task with a GitHub trigger instead.
+
+Plan billing is for personal use. For teams or servers, use a Console API key: `billing = "api"` plus `PRR_ANTHROPIC_API_KEY` (or `ANTHROPIC_API_KEY` with `keep_api_key = true`). See Anthropic's [Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview).
+
+## Configuration
+
+`prr config` prints the effective settings; `prr config --init` writes a commented file. Any key can be overridden for one run as `PRR_<KEY>`, for example `PRR_MODEL=claude-opus-5-5 prr 123`. The keys you will actually touch:
+- `model` and `verifier_model`, with `effort` and `verifier_effort` (`low` to `max`; empty leaves Claude Code's default for the model). Recommended: a stronger model as the verifier, finders unchanged, so the check that decides what reaches a pending review is independent of the finders. Add one line under `[review]`:
+
+  ```toml
+  verifier_model = "fable"
+  ```
+
+  `fable` is Claude Code's alias for the latest Fable, so the verifier moves to new releases without a config change. The `managed` engine sends the model straight to the API, which takes only a full ID: for a managed run, override it, for example `PRR_VERIFIER_MODEL=claude-fable-5-2`.
+- `area_roots`: the folders whose subfolders are packages in your monorepo
+- `watch_repos`
+- `notify_cmd`: your own script, called with title, message and URL. Use it to forward to Slack, ntfy or a phone push.
+- `min_confidence`: the verifier threshold, 80 by default
+
+## Maintaining it
+
+- **Prompts** are in `src/prr/prompts/*.md`. `common.md` holds the rules every reviewer shares; the others hold each focus. Edits apply at once with the editable install.
+- **Selection, caps and merging** are in `agents.py`, `findings.py` and `pipeline.py`.
+- `make test` runs the whole suite (see "Test coverage"):
+  - unit tests for diff parsing, finding logic, schemas, selection and config
+  - end-to-end reviews with real git, a fake runner and fake gh: sanitizing, staging, base-branch rules, caps, partial and failed runs, posting payloads, branch mode
+  - the watcher, launchd and notifications
+  - tests that run the real Claude Code binary through prr against a scripted local mock of the Anthropic API, with no credentials and no network (`pytest -m cli`). They show that:
+    - the CLI accepts prr's options
+    - reads inside the checkout work
+    - escapes are denied: absolute paths, symlinks, `~`, Grep and Glob outside, Bash
+    - nothing from outside the checkout reaches the model
+    - structured output round-trips
+    - a full review (two reviewers plus verifier) works
+    - a stage timeout stops the Claude Code process
+  - `make test-fast` skips the real-binary tests.
+- Next steps:
+  - Measure: run Claude Code's `/eval-builder` in one of your repos. It builds a set of your past bug-introducing PRs and scores `/code-review` on them. Run `prr --engine prr` and `--engine code-review` on the same PRs to see which finds more of your real bugs.
+  - Import the cookbook's **prove** step: a verifier that writes a failing test and runs it in fresh sessions on the PR and on the base. It's stronger evidence than a read-only verifier, but needs a test runner per language.
+
+## Test coverage
+
+Tested on Linux and macOS with the versions pinned in `uv.lock`:
+- **`make test`, `make install` into a clean home, `prr doctor` and ruff.**
+- **Real Claude Code binary against a mock Anthropic API:** the prr engine, the code-review engine (the bundled skill expands and its git access is guarded), the read confinement, timeouts and the smoke test.
+- **Real `anthropic` SDK against a mock Managed Agents API:** the managed engine end to end: request shapes, the toolset, uploads, budgets, report-tool handling, rules kept out of agents, archiving and cleanup. The mock follows the SDK's type definitions; the hosted service was not used.
+- **Billing:** the key sources, caps, fallback, routing per engine, and that the key never lands in reports or the database.
+- **On macOS:** `prr doctor --smoke` with a real Claude login (the read guard blocked both escape attempts).
+
+**Not tested:**
+- the managed engine against the real service
+- the quality of a full review with a real model: the mock proves the plumbing, not the findings
+- on macOS: launchd firing, real notifications, an `api_key_cmd` run from launchd
+- `gh` against private repos
+
+## License
+
+[PolyForm Noncommercial 1.0.0](LICENSE.md): free for noncommercial use, with credit. Keep the `Required Notice` line from `LICENSE.md` in any copy. Commercial use needs a separate license from the author. Not an OSI open-source license.

@@ -1,0 +1,211 @@
+"""Settings: built-in defaults < ~/.config/prr/config.toml < PRR_* environment variables."""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def _xdg(var: str, fallback: str) -> Path:
+    v = os.environ.get(var)
+    return Path(v) if v else Path.home() / fallback
+
+
+@dataclass(frozen=True)
+class Paths:
+    config: Path
+    state: Path
+    data: Path
+    cache: Path
+
+    @property
+    def reviews(self) -> Path:
+        return self.data / "reviews"
+
+    @property
+    def repos(self) -> Path:
+        return self.cache / "repos"
+
+    @property
+    def work(self) -> Path:
+        return self.cache / "work"
+
+    @property
+    def db(self) -> Path:
+        return self.state / "prr.db"
+
+    @classmethod
+    def from_env(cls) -> Paths:
+        return cls(
+            config=Path(os.environ.get("PRR_CONFIG_DIR") or _xdg("XDG_CONFIG_HOME", ".config") / "prr"),
+            state=Path(os.environ.get("PRR_STATE_DIR") or _xdg("XDG_STATE_HOME", ".local/state") / "prr"),
+            data=Path(os.environ.get("PRR_DATA_DIR") or _xdg("XDG_DATA_HOME", ".local/share") / "prr"),
+            cache=Path(os.environ.get("PRR_CACHE_DIR") or _xdg("XDG_CACHE_HOME", ".cache") / "prr"),
+        )
+
+    def ensure(self) -> None:
+        for p in (self.config, self.state, self.reviews, self.repos, self.work):
+            p.mkdir(parents=True, exist_ok=True)
+
+
+ENGINES = ("prr", "code-review", "managed")
+BILLINGS = ("plan", "api")
+EFFORTS = ("", "low", "medium", "high", "xhigh", "max")  # "" = Claude Code's default for the model
+DEFAULT_AREA_ROOTS = ["packages", "apps", "services", "libs", "crates", "modules", "projects", "plugins", "tools"]
+
+
+@dataclass
+class Config:
+    # --- review ---
+    model: str = "claude-sonnet-5-5"  # specialists
+    verifier_model: str = ""  # empty = same as model
+    effort: str = ""  # specialists: low | medium | high | xhigh | max; empty = Claude Code's default
+    verifier_effort: str = ""  # empty = same as effort
+    stage_max_turns: int = 30
+    stage_timeout: int = 900  # seconds per Claude stage
+    max_budget_usd: float = 0.0  # 0 = off; per review, split across stages (client-side estimate)
+    light_lines: int = 40  # changes up to this size get 2 specialists
+    min_confidence: int = 80  # verifier threshold
+    cap_important: int = 10
+    cap_nits: int = 5
+    cap_pre_existing: int = 2
+    area_roots: list[str] = field(default_factory=lambda: list(DEFAULT_AREA_ROOTS))
+    max_file_bytes: int = 100_000
+    max_area_bytes: int = 200_000
+    max_total_bytes: int = 600_000
+    max_rule_files: int = 40
+    rules_inline_bytes: int = 24_000
+    keep_api_key: bool = False  # True = billing=api may take its key from ANTHROPIC_API_KEY (plan billing always removes it)
+    # --- engines and billing ---
+    engine: str = "prr"  # prr | code-review | managed  (manual reviews)
+    auto_engine: str = "prr"  # engine for reviews the watcher starts in auto mode
+    billing: str = "plan"  # plan = your Claude login | api = Console API key
+    auto_billing: str = "api"  # watcher auto reviews; falls back to plan when no API key is configured
+    api_key_cmd: str = ""  # command that prints the Console API key (or set PRR_ANTHROPIC_API_KEY)
+    api_max_usd_per_review: float = 2.0  # per-review cap on API billing (split across stages)
+    api_monthly_cap_usd: float = 90.0  # prr stops API-billed reviews at this month-to-date estimate
+    managed_source: str = "upload"  # upload the sanitized checkout (no token in the sandbox) | github (checkout)
+    github_token_cmd: str = ""  # managed_source = github + private repo: prints a fine-grained READ-ONLY token
+    verify: bool = True  # run prr's verifier on code-review findings too
+    # --- watcher ---
+    watch_mode: str = "notify"  # notify | auto
+    watch_repos: list[str] = field(default_factory=list)  # owners or owner/repo; empty = all
+    watch_include_assigned: bool = False
+    watch_gh_configs: list[str] = field(default_factory=list)  # gh config folders to search; empty = the environment's
+    watch_interval: int = 600
+    auto_max_per_run: int = 2
+    auto_max_files: int = 60
+    # --- notifications ---
+    notify_cmd: str = ""  # executable called as: CMD TITLE MESSAGE URL
+
+    @property
+    def effective_verifier_model(self) -> str:
+        return self.verifier_model or self.model
+
+    @property
+    def effective_verifier_effort(self) -> str:
+        return self.verifier_effort or self.effort
+
+    @classmethod
+    def load(cls, paths: Paths, env: dict[str, str] | None = None) -> Config:
+        env = dict(os.environ) if env is None else env
+        cfg = cls()
+        f = paths.config / "config.toml"
+        values: dict[str, object] = {}
+        if f.exists():
+            raw = tomllib.loads(f.read_text())
+            # accept flat keys or [review]/[engines]/[billing]/[watch]/[notify] tables
+            for k, v in raw.items():
+                if isinstance(v, dict):
+                    values.update(v)
+                else:
+                    values[k] = v
+        for fld in dataclasses.fields(cls):
+            key = "PRR_" + fld.name.upper()
+            if key in env:
+                values[fld.name] = env[key]
+        for name, value in values.items():
+            if not hasattr(cfg, name):
+                raise ValueError(f"unknown setting '{name}' in {f} or PRR_* environment")
+            setattr(cfg, name, _coerce(getattr(cls(), name), value, name))
+        if cfg.watch_mode not in ("notify", "auto"):
+            raise ValueError("watch_mode must be 'notify' or 'auto'")
+        if cfg.watch_mode == "auto" and not cfg.watch_repos:
+            # auto mode reviews untrusted PRs with nobody watching: only in repos you name
+            raise ValueError("watch_mode = 'auto' needs watch_repos: the owners or owner/repo it may review")
+        for key in ("engine", "auto_engine"):
+            if getattr(cfg, key) not in ENGINES:
+                raise ValueError(f"{key} must be one of {', '.join(ENGINES)}")
+        for key in ("billing", "auto_billing"):
+            if getattr(cfg, key) not in BILLINGS:
+                raise ValueError(f"{key} must be one of {', '.join(BILLINGS)}")
+        for key in ("effort", "verifier_effort"):
+            if getattr(cfg, key) not in EFFORTS:
+                raise ValueError(f"{key} must be empty or one of {', '.join(EFFORTS[1:])}")
+        return cfg
+
+
+def _coerce(default: object, value: object, name: str) -> object:
+    if isinstance(default, bool):
+        if isinstance(value, bool):
+            return value
+        return str(value).strip().lower() in ("1", "true", "yes", "on")
+    if isinstance(default, int):
+        return int(value)  # type: ignore[arg-type]
+    if isinstance(default, float):
+        return float(value)  # type: ignore[arg-type]
+    if isinstance(default, list):
+        if isinstance(value, list):
+            return [str(x) for x in value]
+        return [x.strip() for x in str(value).replace(",", " ").split() if x.strip()]
+    if isinstance(default, str):
+        return str(value)
+    raise ValueError(f"cannot set {name}")
+
+
+EXAMPLE_TOML = """\
+# ~/.config/prr/config.toml - every key is optional. PRR_<KEY> environment variables win
+# (for example PRR_MODEL=claude-opus-5-5 prr review 123).
+
+[review]
+# model = "claude-sonnet-5-5"        # specialists
+# verifier_model = "fable"           # recommended: a stronger, independent verifier; empty = same as model
+# effort = ""                       # specialists: low | medium | high | xhigh | max; empty = Claude Code's default
+# verifier_effort = ""              # empty = same as effort
+# stage_max_turns = 30
+# stage_timeout = 900                # seconds per Claude stage
+# max_budget_usd = 0                 # 0 = off; client-side estimate, split across stages
+# light_lines = 40                   # changes up to this size get correctness + security only
+# min_confidence = 80                # verifier threshold
+# area_roots = ["packages", "apps", "services", "libs", "crates", "modules", "projects", "plugins", "tools"]
+# keep_api_key = false               # true = billing=api may read its key from ANTHROPIC_API_KEY
+
+[engines]
+# engine = "prr"                      # prr | code-review | managed
+# auto_engine = "prr"                 # what the watcher uses in auto mode (prr | code-review | managed)
+# verify = true                       # also verify code-review findings with prr's verifier
+
+[billing]
+# billing = "plan"                    # manual reviews: plan = your Claude login | api = Console API key
+# auto_billing = "api"                # watcher auto reviews (falls back to plan without an API key)
+# api_key_cmd = ""                   # a command that prints the key; or set PRR_ANTHROPIC_API_KEY
+# api_max_usd_per_review = 2.0
+# api_monthly_cap_usd = 90            # keep under the monthly spend limit set in the Console
+# managed_source = "upload"          # upload the sanitized checkout (default) | github (cloud checkout)
+# github_token_cmd = ""               # managed_source = github + private repos: a fine-grained read-only token
+
+[watch]
+# watch_mode = "notify"              # notify (free) | auto (also reviews new PRs in watch_repos, capped)
+# watch_repos = ["my-org", "me/side-project"]   # empty = all repos
+# watch_include_assigned = false   # true = also PRs merely assigned to you
+# watch_gh_configs = ["~/.config/gh", "~/.config/gh/work"]   # search with each gh login (GH_CONFIG_DIR); empty = current
+# watch_interval = 600
+# auto_max_per_run = 2
+# auto_max_files = 60
+
+[notify]
+# notify_cmd = "/Users/me/.local/bin/my-notify"  # called as: CMD TITLE MESSAGE URL
+"""

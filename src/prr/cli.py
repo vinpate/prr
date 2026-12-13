@@ -1,0 +1,323 @@
+"""Command line: prr review | branch | post | show | inbox | watch | stats | doctor | config."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import json
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+from prr import __version__, app, doctor, launchd, post, report, watch
+from prr import billing as billing_mod
+from prr.config import BILLINGS, ENGINES, EXAMPLE_TOML, Config, Paths
+from prr.github import GhError, GitHub
+from prr.gitops import GitError
+from prr.runner import Runner
+from prr.store import Store, now
+
+COMMANDS = {"review", "branch", "post", "show", "inbox", "watch", "stats", "doctor", "config", "managed", "version", "-h", "--help"}
+
+
+def _review_opts(p: argparse.ArgumentParser) -> None:
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--light", action="store_const", dest="depth", const="light", help="correctness + security only")
+    g.add_argument("--deep", action="store_const", dest="depth", const="deep", help="all four reviewers")
+    g.add_argument("--agents", help="comma list from: correctness,security,tests,architecture")
+    p.add_argument("--model", help="model for every stage (default from config)")
+    p.add_argument("--engine", choices=list(ENGINES), help="prr | code-review | managed (default from config)")
+    p.add_argument("--billing", choices=list(BILLINGS), help="plan = your Claude login | api = Console API key")
+    p.add_argument("-q", "--quiet", action="store_true", help="print only the final REPORT: line")
+    p.add_argument("--keep", action="store_true", help="keep the temporary checkout for debugging")
+    p.set_defaults(depth="auto")
+
+
+def parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="prr", description="Local, read-only, multi-agent PR review.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("review", help="review a pull request (also: prr <PR>)")
+    r.add_argument("target", help="123 | owner/repo#123 | https://github.com/o/r/pull/123")
+    r.add_argument("-R", "--repo", help="owner/repo when the target is only a number")
+    r.add_argument("--post", choices=["pending", "comment"], help="post after the review (default: do not post)")
+    r.add_argument("-y", "--yes", action="store_true", help="do not ask before --post comment")
+    _review_opts(r)
+    b = sub.add_parser("branch", help="review the current branch's commits (before you open a PR)")
+    b.add_argument("--base", help="base branch (default: origin's default branch)")
+    _review_opts(b)
+    p = sub.add_parser("post", help="post the SAVED review of a PR (no new Claude run)")
+    p.add_argument("target")
+    p.add_argument("-R", "--repo")
+    p.add_argument("--comment", action="store_true", help="one PR comment instead of a pending review")
+    p.add_argument("-y", "--yes", action="store_true")
+    s = sub.add_parser("show", help="print the latest saved review of a PR")
+    s.add_argument("target")
+    s.add_argument("-R", "--repo")
+    s.add_argument("--json", action="store_true")
+    i = sub.add_parser("inbox", help="PRs waiting for you (found by prr watch)")
+    i.add_argument("action", nargs="?", choices=["clear"])
+    w = sub.add_parser("watch", help="check GitHub once and notify about new review requests")
+    w.add_argument("action", nargs="?", choices=["install", "uninstall"], help="schedule or unschedule it with launchd")
+    w.add_argument("--interval", type=int, help="seconds between checks (install)")
+    w.add_argument("--dry-run", action="store_true")
+    w.add_argument("--reset", action="store_true", help="forget what was seen; the next run is a fresh baseline")
+    w.add_argument("--test-notification", action="store_true")
+    st = sub.add_parser("stats", help="what reviews cost and found (from the local log)")
+    st.add_argument("--days", type=int, default=30)
+    d = sub.add_parser("doctor", help="check the setup")
+    d.add_argument("--smoke", action="store_true", help="also make one tiny real Claude call")
+    c = sub.add_parser("config", help="print the effective settings")
+    c.add_argument("--init", action="store_true", help="write a commented config.toml if there is none")
+    m = sub.add_parser("managed", help="managed engine upkeep")
+    m.add_argument("action", choices=["cleanup"], help="archive the cloud agents prr created")
+    sub.add_parser("version")
+    return ap
+
+
+def _confirm(question: str) -> bool:
+    if not sys.stdin.isatty():
+        return False
+    print(question + " [y/N] ", end="", file=sys.stderr, flush=True)
+    return sys.stdin.readline().strip().lower() in ("y", "yes")
+
+
+def _post(data: dict, gh: GitHub, mode: str, yes: bool) -> int:
+    ch = data["change"]
+    if ch["mode"] != "pr":
+        raise app.UserError("only pull request reviews can be posted")
+    if data["status"] == "failed":
+        raise app.UserError("this review failed; there is nothing to post")
+    repo, num = ch["repo"], int(ch["number"])
+    current = gh.pr_view(repo, num).get("headRefOid")
+    if current != ch["head"]:
+        raise app.UserError(f"{ch['label']} has new commits since that review "
+                            f"(reviewed {ch['head'][:7]}, now {str(current)[:7]}); run the review again")
+    if mode == "comment":
+        if not yes and not _confirm(f"Post this review as a comment on {ch['url']} under your GitHub account?"):
+            app.log("not posted (use --yes when there is no terminal)")
+            return 1 if not sys.stdin.isatty() else 0
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as fh:
+            fh.write(post.comment_markdown(data))
+        gh.comment(repo, num, Path(fh.name))
+        Path(fh.name).unlink(missing_ok=True)
+        app.log(f"posted a comment on {ch['url']}")
+        return 0
+    inline, fallback = post.pending_payload(data)
+    if not inline["comments"]:
+        app.log("no anchorable findings; nothing to post")
+        return 0
+    ok, err = gh.create_review(repo, num, inline)
+    if ok:
+        app.log(f"created a PENDING review with {len(inline['comments'])} comment(s) on {ch['url']} "
+                "(only you see it until you submit it: Files changed > Review changes)")
+        return 0
+    app.log(f"inline comments were rejected ({err[:160]}); creating a body-only pending review instead")
+    ok, err = gh.create_review(repo, num, fallback)
+    if not ok:
+        raise app.UserError(f"could not create a pending review: {err[:300]}")
+    app.log(f"created a body-only PENDING review on {ch['url']}")
+    return 0
+
+
+def _load_saved(paths: Paths, gh: GitHub, target: str, repo_flag: str | None) -> dict:
+    repo, num = app.resolve_target(target, repo_flag, gh)
+    f = report.latest_for(paths.reviews, repo, num)
+    if not f:
+        raise app.UserError(f"no saved review for {repo}#{num}; run: prr review {repo}#{num}")
+    return json.loads(f.read_text())
+
+
+def main(argv: list[str] | None = None, *, runner: Runner | None = None, gh: GitHub | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] not in COMMANDS:
+        argv = ["review", *argv]  # prr 123 == prr review 123
+    args = parser().parse_args(argv)
+    paths = Paths.from_env()
+    paths.ensure()
+    try:
+        cfg = Config.load(paths)
+    except (ValueError, OSError) as e:
+        print(f"prr: error: bad config: {e}", file=sys.stderr)
+        return 2
+    gh = gh or GitHub()
+    store = Store(paths.db)
+    try:
+        return _dispatch(args, cfg, paths, gh, store, runner)
+    except (app.UserError, GhError, GitError) as e:
+        print(f"prr: error: {e}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("prr: interrupted", file=sys.stderr)
+        return 130
+    finally:
+        store.close()
+
+
+def _dispatch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, store: Store, runner: Runner | None) -> int:
+    if args.cmd == "version":
+        print(f"prr {__version__}")
+        return 0
+    if args.cmd == "config":
+        f = paths.config / "config.toml"
+        if args.init and not f.exists():
+            f.write_text(EXAMPLE_TOML)
+            print(f"wrote {f}")
+        for k, v in cfg.__dict__.items():
+            print(f"{k} = {v!r}")
+        return 0
+    if args.cmd in ("review", "branch"):
+        opts = app.ReviewOptions(depth=args.depth, only=[x.strip() for x in args.agents.split(",")] if args.agents else None,
+                                 model=args.model, engine=args.engine, billing=args.billing, keep=args.keep)
+        try:
+            if args.cmd == "review":
+                out = app.review_pr(args.target, cfg, paths, gh, runner, store, opts=opts, repo_flag=args.repo)
+            else:
+                out = app.review_branch(cfg, paths, runner, store, opts=opts, base=args.base)
+        except ValueError as e:
+            raise app.UserError(str(e)) from e
+        if not args.quiet:
+            print(report.body_of(out.md.read_text()))
+        rc = 0
+        if out.review.status == "failed":
+            app.log("the review failed (usage limit or spend cap reached? run: prr doctor). Details in the report.")
+            rc = 1
+        elif args.cmd == "review" and args.post:
+            rc = _post(out.data, gh, args.post, args.yes)
+        print(f"REPORT: {out.md}")
+        return rc
+    if args.cmd == "post":
+        return _post(_load_saved(paths, gh, args.target, args.repo), gh, "comment" if args.comment else "pending", args.yes)
+    if args.cmd == "show":
+        data = _load_saved(paths, gh, args.target, args.repo)
+        print(json.dumps(data, indent=1) if args.json else report.to_markdown(data))
+        return 0
+    if args.cmd == "inbox":
+        if args.action == "clear":
+            print(f"cleared {store.clear_inbox()} PR(s)")
+            return 0
+        rows = store.inbox()
+        if not rows:
+            print("inbox is empty" + ("" if store.get("baselined") else " (is the watcher running? prr watch install)"))
+            return 0
+        for key, reason, title, url, _ in rows:
+            print(f"{key:<34} {'[' + reason + ']':<19} {title}\n    {url}")
+        print("\nreview one with:  prr review owner/repo#N")
+        return 0
+    if args.cmd == "watch":
+        return _watch(args, cfg, paths, gh, store, runner)
+    if args.cmd == "stats":
+        s = store.stats(args.days)
+        print(f"last {args.days} days: {s['reviews']} review(s), {s['failed_or_partial']} failed or partial")
+        if s["reviews"]:
+            print(f"cost estimate: total ${s['total_usd']:.2f}, average ${s['avg_usd']:.3f}, max ${s['max_usd']:.3f}"
+                  " (billing=plan rows are usage of your plan limits, not money)")
+            print(f"average {s['avg_seconds']:.0f}s per review, {s['avg_lines']:.0f} changed lines; "
+                  f"found {s['important']} important and {s['nits']} nits")
+            for row in s["by_engine"]:
+                print(f"  {row['engine']:<24} {row['reviews']:>4} review(s)  avg ${row['avg_usd']:.3f}  total ${row['total_usd']:.2f}")
+        spent = billing_mod.month_to_date(store)
+        cap = f" of your ${cfg.api_monthly_cap_usd:.2f} api_monthly_cap_usd" if cfg.api_monthly_cap_usd > 0 else ""
+        print(f"API credits spent by prr this month (estimate): ${spent:.2f}{cap}")
+        return 0
+    if args.cmd == "doctor":
+        return doctor.run(cfg, paths, gh, args.smoke, runner)
+    if args.cmd == "managed":
+        return _managed_cleanup(cfg, store)
+    raise app.UserError(f"unknown command {args.cmd}")
+
+
+def _managed_cleanup(cfg: Config, store: Store) -> int:
+    from prr.managed import ManagedRunner
+
+    b = billing_mod.resolve(cfg, store, "api")
+    n = asyncio.run(ManagedRunner(b.api_key, store).cleanup())
+    print(f"archived {n} managed agent(s)")
+    return 0
+
+
+def _watch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, store: Store, runner: Runner | None) -> int:
+    if args.action == "install":
+        if not shutil.which("launchctl"):
+            raise app.UserError("prr watch install needs macOS (launchd)")
+        p = launchd.install(Path.home(), paths.state, args.interval or cfg.watch_interval)
+        print(f"scheduled every {args.interval or cfg.watch_interval}s: {p}")
+        print("The first run records what is already waiting (one summary notification); then one per new PR.")
+        print("Test it: prr watch --test-notification    Queue: prr inbox")
+        return 0
+    if args.action == "uninstall":
+        print("unscheduled" if launchd.uninstall(Path.home()) else "was not scheduled")
+        return 0
+    if args.test_notification:
+        d = watch.notify("prr test", "Notifications work. A new review request looks like this.",
+                         "https://github.com/pulls/review-requested", cfg.notify_cmd)
+        if d.error:
+            print(f"notification problem: {d.error}", file=sys.stderr)
+        if d.backend == "stderr":
+            return 1
+        print(f"handed to macOS via {d.backend}" + (" (it appears as Script Editor)" if d.backend == "osascript" else ""))
+        print("No banner? A Focus may be silencing it: allow that app under System Settings > Focus, and check\n"
+              "System Settings > Notifications. Muted notifications still land in Notification Center.")
+        return 0
+    if args.reset:
+        store.reset_watch()
+        print("forgot seen PRs; the next run records a fresh baseline")
+        return 0
+    log_file = paths.state / "watch.log"
+    if log_file.exists() and log_file.stat().st_size > 1_000_000:
+        log_file.write_text("\n".join(log_file.read_text().splitlines()[-500:]) + "\n")
+
+    def wlog(msg: str) -> None:
+        with log_file.open("a") as fh:
+            fh.write(f"{now()} {msg}\n")
+        if sys.stderr.isatty():
+            print(msg, file=sys.stderr)
+
+    accounts = [gh.for_config(os.path.expanduser(d)) for d in cfg.watch_gh_configs] or [gh]
+
+    def auto_review(w: watch.Waiting) -> tuple[bool, str]:
+        try:
+            # git's credential helper is `gh auth git-credential`: it must see the same login as gh
+            with _gh_config_env(w.gh_config):
+                out = app.review_pr(w.key, cfg, paths, gh.for_config(w.gh_config) if w.gh_config else gh, runner,
+                                    store, opts=app.ReviewOptions(auto=True))
+        except Exception as e:  # keep the watcher alive whatever happens in one review
+            return False, f"{type(e).__name__}: {e}"
+        return out.review.status != "failed", str(out.md)
+
+    if args.dry_run:
+        return _watch_preview(cfg, store, accounts, wlog)
+    with watch.single_instance(paths.state / "watch.lock") as got:
+        if not got:
+            return 0
+        return watch.check(cfg, store, accounts, wlog, review=auto_review)
+
+
+def _watch_preview(cfg: Config, store: Store, accounts: list[GitHub], log) -> int:
+    snap = watch.look(cfg, store, accounts, log)
+    if not isinstance(snap, watch.Snapshot):
+        return 1
+    listed = snap.waiting if snap.first else snap.new
+    print(f"me: {', '.join(snap.logins)}   waiting: {len(snap.waiting)}   new: {len(listed)}   first run: {int(snap.first)}")
+    for w in listed:
+        print(f"{w.key}\t{w.reason}\t{w.title}\t{w.url}")
+    return 0
+
+
+@contextlib.contextmanager
+def _gh_config_env(config_dir: str):
+    """Set GH_CONFIG_DIR for one review's gh and git calls, then put it back."""
+    if not config_dir:
+        yield
+        return
+    old = os.environ.get("GH_CONFIG_DIR")
+    os.environ["GH_CONFIG_DIR"] = config_dir
+    try:
+        yield
+    finally:
+        if old is None:
+            os.environ.pop("GH_CONFIG_DIR", None)
+        else:
+            os.environ["GH_CONFIG_DIR"] = old
