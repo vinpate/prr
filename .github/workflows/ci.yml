@@ -5,6 +5,10 @@ on:
   pull_request:
 permissions:
   contents: read
+concurrency:
+  # a new push to a PR cancels its older run; each push to main has its own group, so none is cancelled
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 jobs:
   test:
     runs-on: ubuntu-24.04
@@ -15,4 +19,5 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv run --frozen ruff check src tests
+      - run: uv run --frozen zizmor --offline .github # workflow security audit; offline: no token, no network
       - run: uv run --frozen pytest -q # includes the real Claude Code binary against a mock API; no credentials

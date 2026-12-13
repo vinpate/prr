@@ -11,7 +11,7 @@ help:
 	@echo "make watch-uninstall  stop that"
 	@echo "make test             full test suite (includes the real Claude Code binary against a mock API)"
 	@echo "make test-fast        everything except the real-binary tests"
-	@echo "make lint             ruff"
+	@echo "make lint             ruff, and zizmor on the CI workflow (offline)"
 	@echo "make uninstall        remove the command and the skill (keeps config, reports and state)"
 
 install:
@@ -52,3 +52,4 @@ test-fast:
 
 lint:
 	uv run ruff check src tests
+	uv run zizmor --offline .github

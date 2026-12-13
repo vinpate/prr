@@ -139,6 +139,8 @@ Plan billing is for personal use. For teams or servers, use a Console API key: `
 
 - **Prompts** are in `src/prr/prompts/*.md`. `common.md` holds the rules every reviewer shares; the others hold each focus. Edits apply at once with the editable install.
 - **Selection, caps and merging** are in `agents.py`, `findings.py` and `pipeline.py`.
+- **CI** (`.github/workflows/ci.yml`) runs ruff, zizmor and the tests as one check, `test`. zizmor runs offline, so it skips the audits that need GitHub's API, such as impostor commits behind a pinned SHA.
+- **`main`'s ruleset** is `.github/rulesets/main.json`: a commit lands only if its `test` check passed on that exact commit, and force pushes and deletion are refused. Applying it needs admin rights on the repository, and nothing keeps the live ruleset in step with the file. Import it under Settings > Rules > Rulesets, or apply it with `gh api --method POST 'repos/{owner}/{repo}/rulesets' --input .github/rulesets/main.json`, check it with `gh api 'repos/{owner}/{repo}/rules/branches/main' --jq '.[].type'`, and change or remove it with `--method PUT` or `--method DELETE` on `repos/{owner}/{repo}/rulesets/ID` (IDs from `gh api 'repos/{owner}/{repo}/rulesets'`).
 - `make test` runs the whole suite (see "Test coverage"):
   - unit tests for diff parsing, finding logic, schemas, selection and config
   - end-to-end reviews with real git, a fake runner and fake gh: sanitizing, staging, base-branch rules, caps, partial and failed runs, posting payloads, branch mode
@@ -159,7 +161,7 @@ Plan billing is for personal use. For teams or servers, use a Console API key: `
 ## Test coverage
 
 Tested on Linux and macOS with the versions pinned in `uv.lock`:
-- **`make test`, `make install` into a clean home, `prr doctor` and ruff.**
+- **`make test`, `make install` into a clean home, `prr doctor`, ruff, and zizmor on the CI workflow.**
 - **Real Claude Code binary against a mock Anthropic API:** the prr engine, the code-review engine (the bundled skill expands and its git access is guarded), the read confinement, timeouts and the smoke test.
 - **Real `anthropic` SDK against a mock Managed Agents API:** the managed engine end to end: request shapes, the toolset, uploads, budgets, report-tool handling, rules kept out of agents, archiving and cleanup. The mock follows the SDK's type definitions. Like the API, it rejects model aliases and budget amounts that are not whole cents, and it reports costs in cents. The hosted service was not used.
 - **Billing:** the key sources, caps, fallback, routing per engine, and that the key never lands in reports or the database.
