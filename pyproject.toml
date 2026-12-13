@@ -17,7 +17,7 @@ dependencies = [
 prr = "prr.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.6", "zizmor>=1.33"]
+dev = ["pytest>=8", "pytest-xdist>=3.8", "ruff>=0.6", "zizmor>=1.33"]
 
 [build-system]
 requires = ["hatchling>=1.24"]
@@ -29,7 +29,7 @@ packages = ["src/prr"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-addopts = "-q"
+addopts = "-q -n auto"  # one worker per CPU; -n0 runs serially, e.g. under a debugger
 markers = ["cli: runs the real Claude Code binary against a local mock API (no credentials, no network)"]
 
 [tool.ruff]
