@@ -88,12 +88,14 @@ def resolve(cfg: Config, store: Store, name: str, *, auto: bool = False) -> Bill
             raise BillingError("billing=api needs a Console API key: set api_key_cmd in ~/.config/prr/config.toml "
                                "or PRR_ANTHROPIC_API_KEY (create the key in Console > Keys)")
         spent = month_to_date(store)
-        if cfg.api_monthly_cap_usd > 0 and spent >= cfg.api_monthly_cap_usd:
+        left = round(cfg.api_monthly_cap_usd - spent, 2)
+        # a remainder under half a cent rounds to $0, and a $0 budget would mean no cap at all
+        if cfg.api_monthly_cap_usd > 0 and left <= 0:
             raise BillingError(f"API spend this month is ~${spent:.2f}, at the api_monthly_cap_usd of "
                                f"${cfg.api_monthly_cap_usd:.2f}; use --billing plan or raise the cap")
         budget = cfg.max_budget_usd if cfg.max_budget_usd > 0 else cfg.api_max_usd_per_review
         if cfg.api_monthly_cap_usd > 0:
-            budget = min(budget, round(cfg.api_monthly_cap_usd - spent, 2))
+            budget = min(budget, left)
         return Billing("api", {"ANTHROPIC_API_KEY": key}, budget or None, api_key=key)
     if name != "plan":
         raise BillingError(f"unknown billing mode {name!r}")

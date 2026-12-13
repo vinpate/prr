@@ -65,6 +65,9 @@ def test_api_billing_key_sources_caps_and_fallback(env, store, monkeypatch, tmp_
     assert month == 0
     store.db.execute("INSERT INTO runs (generated, billing, cost_usd) VALUES (strftime('%Y-%m-%dT%H:%M:%SZ','now'), 'api', 89.5)")
     assert billing.resolve(cfg, store, "api").budget_usd == 0.5  # never past the monthly cap
+    store.db.execute("INSERT INTO runs (generated, billing, cost_usd) VALUES (strftime('%Y-%m-%dT%H:%M:%SZ','now'), 'api', 0.496)")
+    with pytest.raises(billing.BillingError, match="api_monthly_cap_usd"):  # $0.004 left rounds to $0: refused, not uncapped
+        billing.resolve(cfg, store, "api")
     store.db.execute("INSERT INTO runs (generated, billing, cost_usd) VALUES (strftime('%Y-%m-%dT%H:%M:%SZ','now'), 'plan', 500)")
     store.db.execute("INSERT INTO runs (generated, billing, cost_usd) VALUES (strftime('%Y-%m-%dT%H:%M:%SZ','now'), 'api', 0.6)")
     with pytest.raises(billing.BillingError, match="api_monthly_cap_usd"):
