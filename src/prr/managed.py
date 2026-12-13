@@ -36,10 +36,11 @@ REPO_TAR = f"{UPLOADS}/repo.tar.gz"
 REPO_DIR = "/tmp/pr"  # noqa: S108 - a path inside the remote sandbox
 REVIEW_MOUNT = f"{UPLOADS}/review"
 MAX_TAR_BYTES = 300_000_000
-# Claude Code's model aliases, which the config may use, as the full IDs the Agents API requires. From the claude-api
-# skill's model table (2026-11-03); all four are in the anthropic 2.20.0 SDK's Managed Agents model list; opus and
-# fable confirmed by a live managed run on 2026-12-13. Claude Code moves an alias to each new release; this table moves
-# only when edited. Any other value goes to the API unchanged.
+# Claude Code's model aliases, which the config may use, as the full IDs the Agents API requires. opus and fable were
+# confirmed by a live managed run on 2026-12-13; sonnet and haiku come from the anthropic SDK's Managed Agents model
+# list. Claude Code moves an alias to each new release; this table moves only when edited. A test fails when the
+# pinned SDK lists a newer model in a family or drops a mapped ID, so an SDK upgrade is when to edit it. Any other
+# value goes to the API unchanged.
 MODEL_IDS = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5",
              "fable": "claude-fable-5-2"}
 

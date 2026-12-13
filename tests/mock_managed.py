@@ -3,7 +3,8 @@
 It implements only what prr uses: environments, agents, files, sessions, session events (SSE) and
 archive. Shapes follow the SDK's own type definitions; this proves prr's requests serialize and its
 event loop works, not that the hosted service behaves the same way. Like the API, it rejects a model
-that is not a full model ID and a budget amount that is not whole cents, and it reports a session's
+the SDK's Managed Agents model list does not name (such as the alias "opus") and a budget amount that
+is not whole cents, and it reports a session's
 list cost in cents. `script(agent, session, text)` returns the `report` tool input for a stage (or
 None to end without reporting). `list_cost` (cents, or None to leave it out) and `status` set what a
 retrieved session reports.
@@ -18,16 +19,16 @@ import queue
 import re
 import threading
 from datetime import UTC, datetime
+from typing import get_args
+
+from anthropic.types.beta.beta_managed_agents_model_param import BetaManagedAgentsModelParam
 
 from tests.mock_api import Server, url  # noqa: F401 - url is part of this module's interface
 
 NOW = datetime.now(UTC).isoformat()
-# Full IDs the API serves (claude-api skill model table, 2026-11-03). Claude Code aliases such as "opus" are not IDs.
-MODELS = {
-    "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8",
-    "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6",
-    "claude-haiku-5-5", "claude-haiku-4-5",
-}
+# The model IDs the pinned SDK lists for Managed Agents: the Literal in Union[Literal[...], str].
+SDK_MODEL_IDS = frozenset(get_args(get_args(BetaManagedAgentsModelParam)[0]))
+MODELS = SDK_MODEL_IDS  # what the mock accepts
 CENTS = re.compile(r"[1-9][0-9]*")  # money amounts: whole minor units, no leading zeros ("2500" is $25.00)
 
 

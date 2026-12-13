@@ -129,7 +129,7 @@ Plan billing is for personal use. For teams or servers, use a Console API key: `
   verifier_model = "fable"
   ```
 
-  `fable` is Claude Code's alias for the latest Fable, so the verifier moves to new releases without a config change. The API behind the `managed` engine takes only full IDs, so that engine turns `opus`, `sonnet`, `haiku` and `fable` into the IDs listed in `MODEL_IDS` in `src/prr/managed.py`. That table follows new releases only when someone edits it.
+  `fable` is Claude Code's alias for the latest Fable, so the verifier moves to new releases without a config change. The API behind the `managed` engine takes only full IDs, so that engine turns `opus`, `sonnet`, `haiku` and `fable` into the IDs listed in `MODEL_IDS` in `src/prr/managed.py`. That table follows new releases only when someone edits it; a test fails when an `anthropic` SDK upgrade lists a newer model, which is when to edit it.
 - `area_roots`: the folders whose subfolders are packages in your monorepo
 - `watch_repos`
 - `notify_cmd`: your own script, called with title, message and URL. Use it to forward to Slack, ntfy or a phone push.

@@ -368,6 +368,32 @@ def test_managed_github_source(env, remote, gh, capsys, monkeypatch, tmp_path):
     assert "/mnt/session/uploads/repo.tar.gz" not in {r.get("mount_path") for r in s["resources"]}
 
 
+# claude-<family>-<major>[-<minor>][-<yyyymmdd>]. Reading family and version from an ID is deliberate and test-only:
+# it is how the SDK's model list can say that a newer model exists.
+MODEL_ID = re.compile(r"^claude-(?P<family>[a-z]+)-(?P<major>\d+)(?:-(?P<minor>\d{1,2}))?(?:-\d{8})?$")
+
+
+def model_version(model_id: str) -> tuple[str, tuple[int, int]]:
+    m = MODEL_ID.match(model_id)
+    assert m, f"{model_id} does not parse as claude-<family>-<major>[-<minor>][-<date>]"
+    return m["family"], (int(m["major"]), int(m["minor"] or 0))
+
+
+def test_model_ids_are_the_sdks_newest():
+    """Each alias maps to an ID the pinned SDK lists for Managed Agents, and to the newest of its family there, so an
+    SDK upgrade that adds a newer model to a mapped family fails here until MODEL_IDS moves."""
+    from prr.managed import MODEL_IDS
+
+    sdk = mock_managed.SDK_MODEL_IDS
+    assert sdk  # the SDK's type still has the shape SDK_MODEL_IDS reads
+    for alias, pinned in MODEL_IDS.items():
+        assert pinned in sdk, f"MODEL_IDS[{alias!r}] is {pinned}, which the SDK does not list"
+        assert model_version(pinned)[0] == alias, pinned
+        listed = {i: model_version(i)[1] for i in sdk if i.startswith(f"claude-{alias}-")}
+        newest = max(listed, key=listed.__getitem__)
+        assert model_version(pinned)[1] >= listed[newest], f"MODEL_IDS[{alias!r}] is {pinned}; the SDK lists {newest}"
+
+
 @pytest.mark.parametrize(("usd", "cents"), [(0.75, "75"), (0.375, "37"), (0.004, "1")])
 def test_budget_is_whole_cents_rounded_down_and_at_least_one(usd, cents):
     from prr.managed import budget_cents
