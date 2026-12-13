@@ -7,9 +7,13 @@ import plistlib
 import shutil
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 LABEL = "com.local.prr-watch"
+# launchd starts the job with none of the shell's variables. Without this one Claude Code looks for its
+# login in ~/.claude, and every auto review fails with "Not logged in".
+CARRIED_ENV = ("CLAUDE_CONFIG_DIR",)
 
 
 def plist_path(home: Path) -> Path:
@@ -29,7 +33,8 @@ def stable_dir(tool_path: str) -> str:
     return os.path.dirname(tool_path)
 
 
-def build(prr: str, home: Path, state: Path, interval: int) -> dict:
+def build(prr: str, home: Path, state: Path, interval: int, *, carry: Mapping[str, str] | None = None) -> dict:
+    """The job's plist. `carry` holds the variables of the installing shell that the job must see too."""
     path_dirs: list[str] = []
     for tool in ("gh", "git", "terminal-notifier"):
         w = shutil.which(tool)
@@ -43,18 +48,19 @@ def build(prr: str, home: Path, state: Path, interval: int) -> dict:
         "StartInterval": int(interval),
         "RunAtLoad": True,
         "ProcessType": "Background",
-        "EnvironmentVariables": {"PATH": path},
+        "EnvironmentVariables": {"PATH": path, **(carry or {})},
         "StandardOutPath": str(state / "launchd.out.log"),
         "StandardErrorPath": str(state / "launchd.err.log"),
     }
 
 
-def install(home: Path, state: Path, interval: int, launchctl: str = "launchctl") -> Path:
+def install(home: Path, state: Path, interval: int, launchctl: str = "launchctl", *,
+            carry: Mapping[str, str] | None = None) -> Path:
     p = plist_path(home)
     p.parent.mkdir(parents=True, exist_ok=True)
     state.mkdir(parents=True, exist_ok=True)
     with p.open("wb") as fh:
-        plistlib.dump(build(prr_executable(), home, state, interval), fh)
+        plistlib.dump(build(prr_executable(), home, state, interval, carry=carry), fh)
     domain = f"gui/{os.getuid()}"
     subprocess.run([launchctl, "bootout", f"{domain}/{LABEL}"], capture_output=True, check=False)
     r = subprocess.run([launchctl, "bootstrap", domain, str(p)], capture_output=True, text=True, check=False)

@@ -242,7 +242,8 @@ def _watch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, stor
     if args.action == "install":
         if not shutil.which("launchctl"):
             raise app.UserError("prr watch install needs macOS (launchd)")
-        p = launchd.install(Path.home(), paths.state, args.interval or cfg.watch_interval)
+        carry = {k: os.environ[k] for k in launchd.CARRIED_ENV if os.environ.get(k)}
+        p = launchd.install(Path.home(), paths.state, args.interval or cfg.watch_interval, carry=carry)
         print(f"scheduled every {args.interval or cfg.watch_interval}s: {p}")
         print("The first run records what is already waiting (one summary notification); then one per new PR.")
         print("Test it: prr watch --test-notification    Queue: prr inbox")

@@ -163,6 +163,8 @@ def test_launchd_plist_and_install(env, tmp_path, monkeypatch):
     assert back["Label"] == "com.local.prr-watch" and back["ProgramArguments"] == ["/Users/me/.local/bin/prr", "watch"]
     assert back["StartInterval"] == 600 and back["RunAtLoad"] is True
     assert "/opt/homebrew/bin" in back["EnvironmentVariables"]["PATH"]
+    carried = launchd.build("prr", Path("/Users/me"), Path("/s"), 600, carry={"CLAUDE_CONFIG_DIR": "/Users/me/.config/claude"})
+    assert carried["EnvironmentVariables"]["CLAUDE_CONFIG_DIR"] == "/Users/me/.config/claude"  # else "Not logged in"
     calls = tmp_path / "launchctl.calls"
     stub = tmp_path / "launchctl"
     stub.write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\n')
@@ -207,9 +209,12 @@ def test_watch_install_cli(env, tmp_path, monkeypatch, capsys):
     stub.write_text("#!/bin/sh\nexit 0\n")
     stub.chmod(0o755)
     monkeypatch.setenv("PATH", f"{stub.parent}:{os.environ['PATH']}")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/elsewhere/claude")
     rc, out, _ = run(capsys, ["watch", "install", "--interval", "120"], FakeGitHub())
     p = launchd.plist_path(env["home"])
-    assert rc == 0 and plistlib.loads(p.read_bytes())["StartInterval"] == 120
+    job = plistlib.loads(p.read_bytes())
+    assert rc == 0 and job["StartInterval"] == 120
+    assert job["EnvironmentVariables"]["CLAUDE_CONFIG_DIR"] == "/elsewhere/claude"
     rc, out, _ = run(capsys, ["watch", "uninstall"], FakeGitHub())
     assert rc == 0 and not p.exists() and "unscheduled" in out
 
