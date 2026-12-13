@@ -131,7 +131,9 @@ class ManagedRunner:
 
     async def _agent_locked(self, spec: StageSpec) -> str:
         system = (PREAMBLE_UPLOAD if self.source == "upload" else PREAMBLE_GITHUB) + split_rules(spec)[0]
-        digest = hashlib.sha256(json.dumps([spec.model, system, spec.schema], sort_keys=True).encode()).hexdigest()[:16]
+        # effort rides on the agent's model; unset, the model stays a plain ID and the digest stays what it was
+        model: str | dict[str, str] = {"id": spec.model, "effort": spec.effort} if spec.effort else spec.model
+        digest = hashlib.sha256(json.dumps([model, system, spec.schema], sort_keys=True).encode()).hexdigest()[:16]
         kind = spec.name.split("-")[0]  # verifier-2 and verifier share one agent
         key = f"managed_agent:{kind}:{digest}"
         cached = self.store.get(key)
@@ -139,7 +141,7 @@ class ManagedRunner:
             return cached
         agent = await self.client.beta.agents.create(
             name=f"prr-{kind}-{digest[:8]}",
-            model=spec.model,
+            model=model,
             system=system,
             tools=[TOOLSET, {"type": "custom", "name": "report", "input_schema": spec.schema,
                              "description": "Return your final answer. Call exactly once, with the complete result."}],

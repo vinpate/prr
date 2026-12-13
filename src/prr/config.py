@@ -53,7 +53,7 @@ class Paths:
 
 ENGINES = ("prr", "code-review", "managed")
 BILLINGS = ("plan", "api")
-EFFORTS = ("", "low", "medium", "high", "xhigh", "max")  # "" = Claude Code's default for the model
+EFFORTS = ("", "low", "medium", "high", "xhigh", "max")  # "" = the model's default
 DEFAULT_AREA_ROOTS = ["packages", "apps", "services", "libs", "crates", "modules", "projects", "plugins", "tools"]
 
 
@@ -62,7 +62,7 @@ class Config:
     # --- review ---
     model: str = "claude-sonnet-5-5"  # specialists
     verifier_model: str = ""  # empty = same as model
-    effort: str = ""  # specialists: low | medium | high | xhigh | max; empty = Claude Code's default
+    effort: str = ""  # specialists: low | medium | high | xhigh | max; empty = the model's default
     verifier_effort: str = ""  # empty = same as effort
     stage_max_turns: int = 30
     stage_timeout: int = 900  # seconds per Claude stage
@@ -173,7 +173,7 @@ EXAMPLE_TOML = """\
 [review]
 # model = "claude-sonnet-5-5"        # specialists
 # verifier_model = "fable"           # recommended: a stronger, independent verifier; empty = same as model
-# effort = ""                       # specialists: low | medium | high | xhigh | max; empty = Claude Code's default
+# effort = ""                       # specialists: low | medium | high | xhigh | max; empty = the model's default
 # verifier_effort = ""              # empty = same as effort
 # stage_max_turns = 30
 # stage_timeout = 900                # seconds per Claude stage

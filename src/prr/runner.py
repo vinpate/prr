@@ -97,7 +97,7 @@ class StageSpec:
     preset: bool = False  # use Claude Code's own system prompt (needed by the bundled /code-review)
     ref: dict[str, Any] = field(default_factory=dict)  # repo, head, label: used by the managed runner
     rules: str = ""  # the trusted rule text inlined in system_prompt; the managed runner moves it to the message
-    effort: str = ""  # empty = Claude Code's default for the model; the managed runner ignores it
+    effort: str = ""  # empty = the model's default; the managed runner sends it on the agent's model
 
 
 @dataclass

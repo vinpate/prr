@@ -266,6 +266,36 @@ def test_managed_engine_through_the_real_anthropic_sdk(env, remote, gh, capsys, 
     assert rc == 0 and "archived 3" in out and sorted(server.archived_agents) == sorted(server.agents)
 
 
+def test_managed_agents_carry_effort(env, remote, gh, capsys, monkeypatch):
+    def script(agent, session, text):
+        if "verification step" in agent.get("system", ""):
+            ids = re.findall(r'"id": "([a-z]+-\d+)"', text)
+            return {"verdicts": [{"id": i, "verdict": "CONFIRMED", "confidence": 93, "note": "traced"} for i in ids]}
+        return {"findings": [FINDING_A] if "Your focus: correctness" in agent.get("system", "") else []}
+
+    server = mock_managed.start(script)
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", mock_managed.url(server))
+    monkeypatch.setenv("PRR_ANTHROPIC_API_KEY", "sk-ant-test-managed")
+    monkeypatch.setenv("PRR_MODEL", "opus")
+    monkeypatch.setenv("PRR_VERIFIER_MODEL", "fable")
+    monkeypatch.setenv("PRR_VERIFIER_EFFORT", "max")
+
+    def review(effort: str) -> int:
+        """Run one review at this finder effort; return how many agents exist."""
+        monkeypatch.setenv("PRR_EFFORT", effort)
+        rc, _, err = run_cli(capsys, ["acme/mono#7", "-q", "--light", "--engine", "managed"], None, gh)
+        assert rc == 0, err
+        return sum(1 for _, p, _, _ in server.log if p == "/v1/agents")
+
+    assert review("high") == 3
+    finders = [a["model"] for a in server.agents.values() if "verification step" not in a["system"]]
+    verifiers = [a["model"] for a in server.agents.values() if "verification step" in a["system"]]
+    assert finders == [{"id": "claude-opus-5-5", "effort": "high"}] * 2
+    assert verifiers == [{"id": "claude-fable-5-2", "effort": "max"}]
+    assert review("low") == 5  # effort is in the agent cache key: two new finders; the verifier's agent is reused
+    assert review("low") == 5
+
+
 def test_managed_stage_without_report_fails_cleanly(env, remote, gh, capsys, monkeypatch):
     server = mock_managed.start(lambda agent, session, text: None)
     monkeypatch.setenv("ANTHROPIC_BASE_URL", mock_managed.url(server))

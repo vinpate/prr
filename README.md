@@ -123,7 +123,7 @@ Plan billing is for personal use. For teams or servers, use a Console API key: `
 ## Configuration
 
 `prr config` prints the effective settings; `prr config --init` writes a commented file. Any key can be overridden for one run as `PRR_<KEY>`, for example `PRR_MODEL=claude-opus-5-5 prr 123`. The keys you will actually touch:
-- `model` and `verifier_model`, with `effort` and `verifier_effort` (`low` to `max`; empty leaves Claude Code's default for the model). Recommended: a stronger model as the verifier, finders unchanged, so the check that decides what reaches a pending review is independent of the finders. Add one line under `[review]`:
+- `model` and `verifier_model`, with `effort` and `verifier_effort` (`low` to `max`; empty leaves the model's default). The `managed` engine sends the level to the API, which can refuse a level the model does not support. Recommended: a stronger model as the verifier, finders unchanged, so the check that decides what reaches a pending review is independent of the finders. Add one line under `[review]`:
 
   ```toml
   verifier_model = "fable"
