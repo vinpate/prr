@@ -323,6 +323,8 @@ def test_managed_stage_that_never_started_costs_nothing(env, remote, gh, capsys,
     (None, "0", "running", 0.75),  # failed, still running: a snapshot, not the final cost
     (None, None, "idle", 0.75),  # failed, no cost reported
     ({"findings": []}, "37", "running", 0.75),  # answered, but the session has not stopped (a timeout after report)
+    ({"findings": []}, None, "idle", 0.75),  # answered, stopped, no cost reported
+    ({"findings": []}, "-5", "idle", 0.75),  # answered, stopped, a cost the contract forbids
 ])
 def test_managed_stage_cost(env, remote, gh, capsys, monkeypatch, answer, list_cost, status, stage_cost):
     server = mock_managed.start(lambda agent, session, text: answer)  # None: the agent never calls report
@@ -392,6 +394,18 @@ def test_model_ids_are_the_sdks_newest():
         listed = {i: model_version(i)[1] for i in sdk if i.startswith(f"claude-{alias}-")}
         newest = max(listed, key=listed.__getitem__)
         assert model_version(pinned)[1] >= listed[newest], f"MODEL_IDS[{alias!r}] is {pinned}; the SDK lists {newest}"
+
+
+@pytest.mark.parametrize(("amount", "currency", "usd"), [
+    ("37", "USD", 0.37),
+    ("0", "USD", 0.0),
+    *((bad, "USD", None) for bad in ("-5", "1.5", " 37", "abc", "", "007", "00", "٣٧", 37)),  # not "integer, no leading zeros"
+    ("37", "EUR", None),  # the mock always reports USD, so only this table covers currency
+    (None, None, None),  # no list_cost
+])
+def test_list_cost_reads_only_whole_us_cents(amount, currency, usd):
+    from prr.managed import usd_from_cents
+    assert usd_from_cents(amount, currency) == usd
 
 
 @pytest.mark.parametrize(("usd", "cents"), [(0.75, "75"), (0.375, "37"), (0.004, "1")])

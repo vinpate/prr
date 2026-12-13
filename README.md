@@ -23,7 +23,7 @@ Billing modes:
 - **`api`**: a Console API key. It never touches your Claude Code limits. Anthropic describes Max plans as including monthly API credits for the linked Console organization that are spent first; prr has not verified this, so check Console > Billing after your first API review. This is the default for watcher auto reviews (it falls back to `plan` when there is no key or the key command fails) and is required for `managed`.
 - **Spend guards:**
   - `api_max_usd_per_review` (default $2) caps each review, split across its stages.
-  - `api_monthly_cap_usd` (default $90) stops API-billed reviews for the month. Keep it under the monthly spend limit you set in the Console: that limit is the only hard stop. prr's caps are client-side estimates from its own log; a stage that started and then failed without reporting a final cost, or a managed stage whose session had not stopped when its cost was read, counts at its whole budget share; one that never started counts nothing, and two reviews that start at the same moment can each see the same remaining amount.
+  - `api_monthly_cap_usd` (default $90) stops API-billed reviews for the month. Keep it under the monthly spend limit you set in the Console: that limit is the only hard stop. prr's caps are client-side estimates from its own log; a stage that started and then failed without reporting a final cost, or a managed stage without a usable final cost (its session had not stopped, or the cost was missing or malformed), counts at its whole budget share; one that never started counts nothing, and two reviews that start at the same moment can each see the same remaining amount.
   - Managed sessions also get a server-side budget cap.
   - `prr stats` shows month-to-date API spend.
 

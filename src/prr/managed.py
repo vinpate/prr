@@ -17,6 +17,7 @@ import dataclasses
 import hashlib
 import io
 import json
+import re
 import tarfile
 import time
 from decimal import Decimal
@@ -72,6 +73,18 @@ def split_rules(spec: StageSpec) -> tuple[str, str]:
         return spec.system_prompt, spec.prompt
     system = spec.system_prompt.replace(spec.rules, RULES_IN_MESSAGE)
     return system, f"## Repository rules (trusted; from the BASE commit)\n\n{spec.rules}\n\n---\n\n{spec.prompt}"
+
+
+# a list cost as the API reports it: US cents as an integer string with no leading zeros. [0-9], not \d, which also
+# matches other scripts' digits; at most 18 digits, far past any real cost, so int() never meets a huge string
+LIST_COST_CENTS = re.compile(r"0|[1-9][0-9]{0,17}")
+
+
+def usd_from_cents(amount: object, currency: object) -> float | None:
+    """Dollars from a session's list cost ("37" USD is $0.37); None for anything else, so the stage counts high."""
+    if currency != "USD" or not isinstance(amount, str) or not LIST_COST_CENTS.fullmatch(amount):
+        return None
+    return int(amount) / 100
 
 
 def budget_cents(usd: float) -> str:
@@ -197,7 +210,6 @@ class ManagedRunner:
         t0 = time.monotonic()
         session_id = ""
         reported: float | None = None
-        final = False  # the session had stopped when its cost was read
         try:
             ref = spec.ref
             if ref.get("mode") != "pr" or not ref.get("repo") or not ref.get("head"):
@@ -233,16 +245,15 @@ class ManagedRunner:
                 try:
                     s = await self.client.beta.sessions.retrieve(session_id)
                     # a running session's cost is a snapshot (a timeout's interrupt lands later): not final
-                    final = getattr(s, "status", "") in ("idle", "terminated")
-                    cents = getattr(getattr(getattr(s, "usage", None), "list_cost", None), "amount", None)
-                    if final and cents is not None:
-                        reported = int(cents) / 100
+                    if getattr(s, "status", "") in ("idle", "terminated"):
+                        cost = getattr(getattr(s, "usage", None), "list_cost", None)
+                        reported = usd_from_cents(getattr(cost, "amount", None), getattr(cost, "currency", None))
                 except Exception:  # noqa: S110
                     pass
                 with contextlib.suppress(Exception):
                     await self.client.beta.sessions.archive(session_id)
-        # nothing runs before the session exists, and one that has not stopped may still be spending
-        res.cost_usd = stage_cost(reported, spec.budget_usd if session_id and not (res.ok and final) else None)
+        # nothing runs before the session exists; one without a usable final cost counts its whole budget, ok or not
+        res.cost_usd = stage_cost(reported, spec.budget_usd if session_id else None)
         res.duration_ms = int((time.monotonic() - t0) * 1000)
         self.on_event(f"{spec.name} (managed): {'ok' if res.ok else 'failed'} ({res.duration_ms / 1000:.0f}s, ${res.cost_usd:.3f})")
         return res
