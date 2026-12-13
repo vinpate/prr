@@ -2,8 +2,10 @@
 
 It implements only what prr uses: environments, agents, files, sessions, session events (SSE) and
 archive. Shapes follow the SDK's own type definitions; this proves prr's requests serialize and its
-event loop works, not that the hosted service behaves the same way. `script(agent, session, text)`
-returns the `report` tool input for a stage (or None to end without reporting).
+event loop works, not that the hosted service behaves the same way. Like the API, it rejects a model
+that is not a full model ID and a budget amount that is not whole cents, and it reports a session's
+list cost in cents. `script(agent, session, text)` returns the `report` tool input for a stage (or
+None to end without reporting).
 """
 
 from __future__ import annotations
@@ -12,12 +14,35 @@ import http.server
 import itertools
 import json
 import queue
+import re
 import threading
 from datetime import UTC, datetime
 
 from tests.mock_api import Server, url  # noqa: F401 - url is part of this module's interface
 
 NOW = datetime.now(UTC).isoformat()
+# Full IDs the API serves (claude-api skill model table, 2026-11-03). Claude Code aliases such as "opus" are not IDs.
+MODELS = {
+    "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8",
+    "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6",
+    "claude-haiku-5-5", "claude-haiku-4-5",
+}
+CENTS = re.compile(r"[1-9][0-9]*")  # money amounts: whole minor units, no leading zeros ("2500" is $25.00)
+
+
+def budget_error(budget: dict | None) -> str:
+    """The API's 400 message for a session budget it rejects, or "" when it accepts it."""
+    if budget is None:
+        return ""
+    cost = budget.get("max_list_cost") or {}
+    if budget.get("type") != "limit":
+        return 'budget.type: must be "limit"'
+    amount = cost.get("amount")
+    if not isinstance(amount, str) or not CENTS.fullmatch(amount):
+        return 'budget.max_list_cost.amount: must be a whole number of cents with no leading zeros, such as "2500"'
+    if cost.get("currency") != "USD":
+        return 'budget.max_list_cost.currency: must be "USD"'
+    return ""
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -31,6 +56,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("content-length", str(len(b)))
         self.end_headers()
         self.wfile.write(b)
+
+    def _invalid(self, message):
+        return self._send({"type": "error", "error": {"type": "invalid_request_error", "message": message}}, 400)
 
     def _body(self):
         n = int(self.headers.get("content-length") or 0)
@@ -48,6 +76,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send({"id": "env_1", "type": "environment", "name": body.get("name"), "config": body.get("config"),
                                "created_at": NOW, "updated_at": NOW, "metadata": {}})
         if path == "/v1/agents":
+            model = body.get("model")
+            model_id = model.get("id") if isinstance(model, dict) else model
+            if model_id not in MODELS:
+                return self._invalid(f'model.id: model "{model_id}": model is not supported')
             aid = f"agent_{next(srv.ids)}"
             srv.agents[aid] = body
             return self._send({"id": aid, "type": "agent", "version": 1, **body, "created_at": NOW, "updated_at": NOW})
@@ -57,6 +89,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send({"id": fid, "type": "file", "filename": "f", "mime_type": "text/plain", "size_bytes": 1,
                                "created_at": NOW, "downloadable": False})
         if path == "/v1/sessions":
+            if problem := budget_error(body.get("budget")):
+                return self._invalid(problem)
             sid = f"sesn_{next(srv.ids)}"
             srv.sessions[sid] = {"body": body, "q": queue.Queue(), "archived": False}
             return self._send(self._session(sid))
@@ -81,7 +115,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return {"id": sid, "type": "session", "status": "idle", "environment_id": "env_1", "metadata": {},
                 "agent": {"id": s["body"].get("agent"), "type": "agent"}, "resources": [], "vault_ids": [],
                 "created_at": NOW, "updated_at": NOW, "outcome_evaluations": [], "stats": {},
-                "async_tools": {"type": "disabled"}, "usage": {"list_cost": {"amount": "0.37", "currency": "USD"}},
+                "async_tools": {"type": "disabled"}, "usage": {"list_cost": {"amount": "37", "currency": "USD"}},  # cents
                 "archived_at": NOW if s["archived"] else None}
 
     def do_GET(self):

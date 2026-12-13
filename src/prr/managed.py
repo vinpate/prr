@@ -13,11 +13,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import hashlib
 import io
 import json
 import tarfile
 import time
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +36,12 @@ REPO_TAR = f"{UPLOADS}/repo.tar.gz"
 REPO_DIR = "/tmp/pr"  # noqa: S108 - a path inside the remote sandbox
 REVIEW_MOUNT = f"{UPLOADS}/review"
 MAX_TAR_BYTES = 300_000_000
+# Claude Code's model aliases, which the config may use, as the full IDs the Agents API requires. From the claude-api
+# skill's model table (2026-11-03); all four are in the anthropic 2.20.0 SDK's Managed Agents model list; opus and
+# fable confirmed by a live managed run on 2026-12-13. Claude Code moves an alias to each new release; this table moves
+# only when edited. Any other value goes to the API unchanged.
+MODEL_IDS = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5",
+             "fable": "claude-fable-5-2"}
 
 
 def _preamble(repo_setup: str) -> str:
@@ -63,6 +71,12 @@ def split_rules(spec: StageSpec) -> tuple[str, str]:
         return spec.system_prompt, spec.prompt
     system = spec.system_prompt.replace(spec.rules, RULES_IN_MESSAGE)
     return system, f"## Repository rules (trusted; from the BASE commit)\n\n{spec.rules}\n\n---\n\n{spec.prompt}"
+
+
+def budget_cents(usd: float) -> str:
+    """A session cap as the API takes it: whole cents in a string ("75" is $0.75). Rounded down, so the cap never
+    exceeds usd, and at least one cent, because the API rejects zero."""
+    return str(max(1, int(Decimal(str(usd)) * 100)))
 
 
 def repo_tarball(root: Path) -> bytes:
@@ -174,6 +188,8 @@ class ManagedRunner:
         self._file_ids.clear()
 
     async def run(self, spec: StageSpec) -> StageResult:
+        # the agent, its cache key and the result all use the full ID: a table update makes new agents
+        spec = dataclasses.replace(spec, model=MODEL_IDS.get(spec.model, spec.model))
         res = StageResult(name=spec.name, ok=False, model=spec.model)
         started = time.monotonic()
         session_id = ""
@@ -192,7 +208,8 @@ class ManagedRunner:
                 resources.append(repo)
             kwargs: dict[str, Any] = {}
             if spec.budget_usd:
-                kwargs["budget"] = {"type": "limit", "max_list_cost": {"amount": f"{spec.budget_usd:.2f}", "currency": "USD"}}
+                kwargs["budget"] = {"type": "limit",
+                                    "max_list_cost": {"amount": budget_cents(spec.budget_usd), "currency": "USD"}}
             session = await self.client.beta.sessions.create(
                 agent=agent_id, environment_id=env_id, resources=[*resources, *await self._files(Path(spec.cwd))],
                 title=f"prr {ref.get('label', '')} {spec.name}"[:120], metadata={"tool": "prr", "stage": spec.name}, **kwargs,
@@ -210,8 +227,8 @@ class ManagedRunner:
             if session_id:
                 try:
                     s = await self.client.beta.sessions.retrieve(session_id)
-                    cost = getattr(getattr(getattr(s, "usage", None), "list_cost", None), "amount", None)
-                    res.cost_usd = float(cost) if cost is not None else res.cost_usd
+                    cents = getattr(getattr(getattr(s, "usage", None), "list_cost", None), "amount", None)
+                    res.cost_usd = int(cents) / 100 if cents is not None else res.cost_usd
                 except Exception:  # noqa: S110
                     pass
                 with contextlib.suppress(Exception):

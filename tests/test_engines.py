@@ -209,12 +209,16 @@ def test_managed_engine_through_the_real_anthropic_sdk(env, remote, gh, capsys, 
     server = mock_managed.start(script)
     monkeypatch.setenv("ANTHROPIC_BASE_URL", mock_managed.url(server))
     monkeypatch.setenv("PRR_ANTHROPIC_API_KEY", "sk-ant-test-managed")
+    monkeypatch.setenv("PRR_MODEL", "opus")  # Claude Code aliases, as in a real config: the API takes only full IDs
+    monkeypatch.setenv("PRR_VERIFIER_MODEL", "fable")
     rc, out, err = run_cli(capsys, ["acme/mono#7", "-q", "--light", "--engine", "managed"], None, gh)
     assert rc == 0, err
     data = report_json(out)
     assert data["engine"] == "managed" and data["billing"] == "api" and data["status"] == "ok", data["warnings"]
     assert [f["short_summary"] for f in data["findings"]] == ["off by one"] and data["findings"][0]["anchorable"]
-    assert abs(data["cost_usd"] - 3 * 0.37) < 1e-6  # list cost of each session, read back from the API
+    assert abs(data["cost_usd"] - 3 * 0.37) < 1e-6  # list cost of each session ("37" cents), read back from the API
+    full_ids = {"correctness": "claude-opus-5-5", "security": "claude-opus-5-5", "verifier": "claude-fable-5-2"}
+    assert {s["name"]: s["model"] for s in data["stages"]} == full_ids
     posts = [(p, b, {k.lower(): v for k, v in h.items()}) for m, p, b, h in server.log if m == "POST"]
     assert all(h.get("x-api-key") == "sk-ant-test-managed" or h.get("authorization") == "Bearer sk-ant-test-managed"
                for _, _, h in posts)
@@ -224,6 +228,8 @@ def test_managed_engine_through_the_real_anthropic_sdk(env, remote, gh, capsys, 
                                                 "allow_mcp_servers": False}
     agents = [b for p, b, _ in posts if p == "/v1/agents"]
     assert len(agents) == 3  # correctness, security, verifier
+    assert sorted(a["model"] for a in agents if "verification step" not in a["system"]) == ["claude-opus-5-5"] * 2
+    assert [a["model"] for a in agents if "verification step" in a["system"]] == ["claude-fable-5-2"]
     for a in agents:
         toolset, report_tool = a["tools"]
         assert toolset["default_config"] == {"enabled": False}
@@ -239,7 +245,11 @@ def test_managed_engine_through_the_real_anthropic_sdk(env, remote, gh, capsys, 
     assert "/mnt/session/uploads/repo.tar.gz" in mounts
     assert "/mnt/session/uploads/review/context.md" in mounts and "/mnt/session/uploads/review/rules/REVIEW.md.txt" in mounts
     assert "tar -xzf /mnt/session/uploads/repo.tar.gz" in agents[0]["system"]
-    assert sessions[0]["budget"]["type"] == "limit" and sessions[0]["budget"]["max_list_cost"]["currency"] == "USD"
+    def cap(cents):
+        return {"type": "limit", "max_list_cost": {"amount": cents, "currency": "USD"}}
+    # the $2 per-review cap: 0.75 of it split across the 2 finders, 0.25 for the verifier; whole cents
+    assert {s["metadata"]["stage"]: s["budget"] for s in sessions} == {
+        "correctness": cap("75"), "security": cap("75"), "verifier": cap("50")}
     assert len(server.acks) == 3 and all(a["type"] == "user.custom_tool_result" for a in server.acks)
     assert all(s["archived"] for s in server.sessions.values())  # every session archived
     assert server.files == set()  # every uploaded file deleted
@@ -298,6 +308,12 @@ def test_managed_github_source(env, remote, gh, capsys, monkeypatch, tmp_path):
                                  "checkout": {"type": "commit", "sha": remote["head"]}, "mount_path": "/tmp/pr",
                                  "authorization_token": "github_pat_readonly"}
     assert "/mnt/session/uploads/repo.tar.gz" not in {r.get("mount_path") for r in s["resources"]}
+
+
+@pytest.mark.parametrize(("usd", "cents"), [(0.75, "75"), (0.375, "37"), (0.004, "1")])
+def test_budget_is_whole_cents_rounded_down_and_at_least_one(usd, cents):
+    from prr.managed import budget_cents
+    assert budget_cents(usd) == cents
 
 
 def test_prompts_are_verbatim_except_the_bundled_skill(tmp_path):

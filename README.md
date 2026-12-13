@@ -129,7 +129,7 @@ Plan billing is for personal use. For teams or servers, use a Console API key: `
   verifier_model = "fable"
   ```
 
-  `fable` is Claude Code's alias for the latest Fable, so the verifier moves to new releases without a config change. The `managed` engine sends the model straight to the API, which takes only a full ID: for a managed run, override it, for example `PRR_VERIFIER_MODEL=claude-fable-5-2`.
+  `fable` is Claude Code's alias for the latest Fable, so the verifier moves to new releases without a config change. The API behind the `managed` engine takes only full IDs, so that engine turns `opus`, `sonnet`, `haiku` and `fable` into the IDs listed in `MODEL_IDS` in `src/prr/managed.py`. That table follows new releases only when someone edits it.
 - `area_roots`: the folders whose subfolders are packages in your monorepo
 - `watch_repos`
 - `notify_cmd`: your own script, called with title, message and URL. Use it to forward to Slack, ntfy or a phone push.
@@ -161,12 +161,11 @@ Plan billing is for personal use. For teams or servers, use a Console API key: `
 Tested on Linux and macOS with the versions pinned in `uv.lock`:
 - **`make test`, `make install` into a clean home, `prr doctor` and ruff.**
 - **Real Claude Code binary against a mock Anthropic API:** the prr engine, the code-review engine (the bundled skill expands and its git access is guarded), the read confinement, timeouts and the smoke test.
-- **Real `anthropic` SDK against a mock Managed Agents API:** the managed engine end to end: request shapes, the toolset, uploads, budgets, report-tool handling, rules kept out of agents, archiving and cleanup. The mock follows the SDK's type definitions; the hosted service was not used.
+- **Real `anthropic` SDK against a mock Managed Agents API:** the managed engine end to end: request shapes, the toolset, uploads, budgets, report-tool handling, rules kept out of agents, archiving and cleanup. The mock follows the SDK's type definitions. Like the API, it rejects model aliases and budget amounts that are not whole cents, and it reports costs in cents. The hosted service was not used.
 - **Billing:** the key sources, caps, fallback, routing per engine, and that the key never lands in reports or the database.
-- **On macOS:** `prr doctor --smoke` with a real Claude login (the read guard blocked both escape attempts).
+- **On macOS:** `prr doctor --smoke` with a real Claude login (the read guard blocked both escape attempts). One managed review against the real service (2026-12-13): four Opus finders and a Fable verifier. All five sessions completed within their caps, and the review cost $1.10 in total.
 
 **Not tested:**
-- the managed engine against the real service
 - the quality of a full review with a real model: the mock proves the plumbing, not the findings
 - on macOS: launchd firing, real notifications, an `api_key_cmd` run from launchd
 - `gh` against private repos
