@@ -27,6 +27,7 @@ def test_review_end_to_end(env, remote, gh, capsys):
     data = json.loads(md.with_suffix(".json").read_text())
     assert md.exists() and f"head: {remote['head']}" in md.read_text()
     assert data["status"] == "ok" and data["change"]["head"] == remote["head"]
+    assert data["model"] == "claude-sonnet-5-5"  # no stage recorded a model: the configured one
     assert [f["short_summary"] for f in data["findings"]] == ["off by one"]
     f = data["findings"][0]
     assert f["verdict"] == "CONFIRMED" and f["anchorable"] and f["label"] == "issue (blocking)"

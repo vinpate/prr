@@ -29,11 +29,12 @@ def base_name(ch: Change) -> str:
 
 
 def to_json(ch: Change, review: Review, model: str, engine: str = "prr", billing: str = "plan") -> dict:
+    """`model` is the configured finder model, used only when no stage recorded the model it ran on."""
     return {
         "version": REPORT_VERSION,
         "prr": __version__,
         "generated": now(),
-        "model": model,
+        "model": next((s.model for s in review.stages if s.model), model),  # the first stage is a finder
         "engine": engine,
         "billing": billing,
         "change": {

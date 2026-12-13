@@ -219,6 +219,8 @@ def test_managed_engine_through_the_real_anthropic_sdk(env, remote, gh, capsys, 
     assert abs(data["cost_usd"] - 3 * 0.37) < 1e-6  # list cost of each session ("37" cents), read back from the API
     full_ids = {"correctness": "claude-opus-5-5", "security": "claude-opus-5-5", "verifier": "claude-fable-5-2"}
     assert {s["name"]: s["model"] for s in data["stages"]} == full_ids
+    assert data["model"] == "claude-opus-5-5"  # the finders' model as it ran, not the configured alias
+    assert "\nmodel: claude-opus-5-5\n" in Path(out.split("REPORT: ")[-1].strip()).read_text()
     posts = [(p, b, {k.lower(): v for k, v in h.items()}) for m, p, b, h in server.log if m == "POST"]
     assert all(h.get("x-api-key") == "sk-ant-test-managed" or h.get("authorization") == "Bearer sk-ant-test-managed"
                for _, _, h in posts)
