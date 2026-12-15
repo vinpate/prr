@@ -345,9 +345,16 @@ def _watch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, stor
                         visibility = pr_gh.repo_visibility(w.repo)
                     except GhError as e:
                         wlog(f"auto: could not check visibility of {w.repo} ({e}); falling back to pending")
-                mode = watch.effective_auto_post(cfg, w.repo, visibility)
-                if cfg.auto_post == "submit" and mode == "pending" and visibility != "unknown":
-                    wlog(f"auto: {w.repo} is {visibility} or outside auto_submit_repos; posting pending review instead")
+                review_status = str(out.data["status"])
+                unverified = len(out.data.get("unverified") or [])
+                mode = watch.effective_auto_post(
+                    cfg, w.repo, visibility, review_status=review_status, unverified=unverified
+                )
+                if cfg.auto_post == "submit" and mode == "pending":
+                    if review_status == "partial" or unverified:
+                        wlog(f"auto: {w.key} review is partial (a stage or the verifier failed); posting pending review instead")
+                    elif visibility != "unknown":
+                        wlog(f"auto: {w.repo} is {visibility} or outside auto_submit_repos; posting pending review instead")
                 _post(out.data, pr_gh, mode, yes=True)
             except (app.UserError, GhError) as e:
                 wlog(f"auto: could not post {w.key}: {e}")

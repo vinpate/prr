@@ -71,10 +71,12 @@ def _allowed(repo: str, allow: list[str]) -> bool:
     return target in allowed or target.split("/")[0] in allowed
 
 
-def effective_auto_post(cfg: Config, repo: str, visibility: str) -> str:
-    """Resolve watcher auto_post mode; 'submit' is restricted to private repos matching auto_submit_repos."""
+def effective_auto_post(cfg: Config, repo: str, visibility: str, *, review_status: str, unverified: int) -> str:
+    """'submit' only for complete reviews of private repos in auto_submit_repos; everything else stays a private draft."""
     if cfg.auto_post != "submit":
         return cfg.auto_post
+    if review_status == "partial" or unverified:
+        return "pending"
     if visibility == "private" and _allowed(repo, cfg.auto_submit_repos):
         return "submit"
     return "pending"

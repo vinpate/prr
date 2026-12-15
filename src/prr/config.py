@@ -221,7 +221,7 @@ EXAMPLE_TOML = """\
 # watch_interval = 600
 # auto_max_per_run = 2
 # auto_max_files = 60
-# auto_post = ""                      # "" (local report only) | "pending" | "submit" (private repos only; public gets pending) | "comment"
+# auto_post = ""                      # "" (local report only) | "pending" | "submit" (complete reviews on private repos only; others get pending) | "comment"
 # auto_submit_repos = []              # limit auto_post = "submit" to these owners or owner/repo (empty = any private repo in watch_repos)
 
 [notify]

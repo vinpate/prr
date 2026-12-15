@@ -440,3 +440,40 @@ def test_auto_post_submit_private_scope_and_public_fallback(env, remote, gh, cap
     assert rc == 0
     assert len(gh.reviews) == 1 and "event" not in gh.reviews[0][2]
     assert "falling back to pending" in (Paths.from_env().state / "watch.log").read_text()
+
+
+def test_auto_post_submit_keeps_partial_reviews_private(env, remote, gh, capsys, monkeypatch):
+    import shutil
+
+    from tests.conftest import FINDING_A, FakeRunner, pr_data
+
+    repo = "Quiet-Robot/cloud-platform"
+    dest = env["tmp"] / "remote" / f"{repo}.git"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(remote["bare"], dest)
+    gh.prs[(repo, 7)] = pr_data(remote["head"], remote["base"], url=f"https://github.com/{repo}/pull/7")
+    gh.private_repos = {repo}
+
+    monkeypatch.setenv("PRR_WATCH_MODE", "auto")
+    monkeypatch.setenv("PRR_WATCH_REPOS", "Quiet-Robot")
+    monkeypatch.setenv("PRR_AUTO_POST", "submit")
+    monkeypatch.setenv("PRR_AUTO_SUBMIT_REPOS", "Quiet-Robot")
+
+    gh.searches["review"] = []
+    run(capsys, ["watch"], gh, runner=FakeRunner())  # baseline empty
+
+    # Case 1: verifier failed -> findings left unverified -> never submitted publicly
+    gh.searches["review"] = [item(repo, 7, "verifier failed")]
+    rc, _, _ = run(capsys, ["watch"], gh, runner=FakeRunner(outputs={"correctness": [FINDING_A]}, fail={"verifier"}))
+    assert rc == 0
+    assert all("event" not in payload for _, _, payload in gh.reviews)
+    assert gh.reviews == []
+    assert "review is partial" in (Paths.from_env().state / "watch.log").read_text()
+
+    # Case 2: specialist failed with 0 findings -> no public "Partial review" comment
+    gh.searches["review"] = []
+    run(capsys, ["watch"], gh, runner=FakeRunner())  # drop from seen
+    gh.searches["review"] = [item(repo, 7, "specialist failed")]
+    rc, _, _ = run(capsys, ["watch"], gh, runner=FakeRunner(outputs={"correctness": []}, fail={"security"}))
+    assert rc == 0
+    assert gh.reviews == []
