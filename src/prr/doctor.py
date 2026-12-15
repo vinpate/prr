@@ -95,6 +95,12 @@ def run(cfg: Config, paths: Paths, gh: GitHub, smoke_test: bool, runner: Runner 
             c.passed("gh is logged in")
         else:
             c.failed("gh is not logged in (run: gh auth login)")
+    needs_claude = (
+        engine in ("prr", "code-review")
+        if engine
+        else any(e in ("prr", "code-review") for e in (cfg.engine, cfg.auto_engine))
+    )
+    claude_miss = c.failed if needs_claude else c.warned
     cli, ver = bundled_cli()
     if cli:
         c.passed(f"Claude Code CLI used by the SDK: {cli} ({ver})")
@@ -106,9 +112,9 @@ def run(cfg: Config, paths: Paths, gh: GitHub, smoke_test: bool, runner: Runner 
         if status.get("loggedIn"):
             c.passed(f"Claude Code is logged in ({status.get('authMethod', 'unknown method')})")
         else:
-            c.failed("Claude Code is not logged in: run `claude` once and log in with your Max account")
+            claude_miss("Claude Code is not logged in: run `claude` once and log in with your Max account")
     else:
-        c.failed("claude-agent-sdk has no bundled Claude Code and none is on PATH")
+        claude_miss("claude-agent-sdk has no bundled Claude Code and none is on PATH")
     if os.environ.get("ANTHROPIC_API_KEY"):
         c.passed("ANTHROPIC_API_KEY is set in this shell; prr removes it, so plan reviews use your Claude login"
             + (" (billing=api may use it as its key)" if cfg.keep_api_key else ""))

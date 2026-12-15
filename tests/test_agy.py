@@ -46,8 +46,7 @@ def test_pre_tool_use_allows_and_blocks(tmp_path):
 
     assert check("finish", {"findings": []}) == (True, "")
     assert check("read_file", {"Path": "ok.txt"}) == (True, "")
-    assert check("read_file", {"Path": str(root / "ok.txt")}) == (True, "")
-    assert check("list_dir", {"DirectoryPath": "."}) == (True, "")
+    assert check("read_file", {"Path": str(root / "ok.txt"), "StartLine": 1, "EndLine": 5}) == (True, "")
 
     ok, reason = check("read_file", {"Path": "../secret.txt"})
     assert not ok and "outside" in reason
@@ -61,8 +60,10 @@ def test_pre_tool_use_allows_and_blocks(tmp_path):
     assert not ok and ".agents" in reason
     ok, reason = check("read_file", {})
     assert not ok and "path" in reason
+    ok, reason = check("read_file", {"Path": "ok.txt", "UnexpectedPath": "../secret.txt"})
+    assert not ok and "unsupported" in reason
 
-    for forbidden in ("run_command", "write_file", "edit_file", "search_web", "invoke_subagent", "mcp_custom"):
+    for forbidden in ("list_dir", "grep_search", "run_command", "write_file", "edit_file", "search_web", "invoke_subagent"):
         ok, reason = check(forbidden, {"CommandLine": "ls"})
         assert not ok and forbidden in reason
 
@@ -101,7 +102,8 @@ pathlib.Path({str(capture)!r}).write_text(json.dumps({{
     "argv": sys.argv[1:],
     "root": os.environ.get("PRR_AGY_ROOT"),
     "sys_prompt": pathlib.Path(os.environ["PRR_AGY_SYSTEM_PROMPT_FILE"]).read_text(),
-    "hooks_exists": (pathlib.Path(os.getcwd()) / ".agents" / "hooks.json").exists(),
+    "safe_path": os.environ.get("PYTHONSAFEPATH"),
+    "hooks_text": (pathlib.Path(os.getcwd()) / ".agents" / "hooks.json").read_text(),
 }}))
 with open(os.environ["PRR_AGY_DENIAL_LOG"], "a") as fh:
     fh.write("run_command: blocked\\n")
@@ -142,7 +144,8 @@ print(json.dumps({{
     assert any("Google subscription" in e for e in events)
 
     seen = json.loads(capture.read_text())
-    assert seen["hooks_exists"] is True
+    assert "-P -m prr.agy" in seen["hooks_text"]
+    assert seen["safe_path"] == "1"
     assert seen["root"] == os.path.realpath(root)
     assert "Be thorough." in seen["sys_prompt"]
     assert "--disable-slash-commands" in seen["argv"]
@@ -242,3 +245,16 @@ def test_launchd_path_includes_agy(tmp_path, monkeypatch):
     monkeypatch.setattr("shutil.which", fake_which)
     plist = launchd.build("/usr/local/bin/prr", tmp_path, tmp_path / "state", 600)
     assert str(fake_bin) in plist["EnvironmentVariables"]["PATH"].split(":")
+
+
+def test_doctor_agy_does_not_fail_without_claude_login(env, gh, monkeypatch, tmp_path):
+    from prr import doctor
+
+    fake_agy = tmp_path / "agy"
+    fake_agy.write_text("#!/bin/sh\n")
+    fake_agy.chmod(0o755)
+    orig_which = __import__("shutil").which
+    monkeypatch.setattr("shutil.which", lambda n: str(fake_agy) if n == "agy" else orig_which(n))
+    monkeypatch.setattr(doctor, "bundled_cli", lambda: ("", ""))
+    cfg = Config(engine="agy", auto_engine="agy")
+    assert doctor.run(cfg, Paths.from_env(), gh, smoke_test=False, engine="agy") == 0

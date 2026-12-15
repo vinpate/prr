@@ -27,8 +27,9 @@ from typing import Any
 
 from prr.runner import StageResult, StageSpec
 
-ALLOWED_READ_TOOLS = frozenset({"read_file", "view_file", "list_dir", "find_by_name", "grep_search"})
-PATH_ARG_KEYS = ("Path", "AbsolutePath", "DirectoryPath", "SearchDirectory", "SearchPath", "File", "file_path", "path")
+ALLOWED_READ_TOOLS = frozenset({"read_file"})
+PATH_ARG_KEYS = ("Path", "AbsolutePath", "File", "file_path", "path")
+ALLOWED_READ_EXTRA_KEYS = frozenset({"StartLine", "EndLine", "ByteOffset", "offset", "limit"})
 _AGY_SYSTEM_NOTE = (
     "\nNote: in this environment, use read_file to read files inside the current directory"
     " (other tools are disabled).\n"
@@ -58,6 +59,10 @@ def evaluate_pre_tool_use(payload: dict[str, Any], real_root: str) -> tuple[bool
         return False, "working directory is outside the checkout"
 
     agents_dir = os.path.join(root_norm, ".agents")
+    allowed_keys = frozenset(PATH_ARG_KEYS) | ALLOWED_READ_EXTRA_KEYS
+    unknown = [k for k in args if k not in allowed_keys]
+    if unknown:
+        return False, f"unsupported {tool} argument(s): {', '.join(sorted(unknown))}"
     found_path = False
     for key in PATH_ARG_KEYS:
         val = args.get(key)
@@ -74,8 +79,8 @@ def evaluate_pre_tool_use(payload: dict[str, Any], real_root: str) -> tuple[bool
             return False, "path is outside the checkout"
         if _inside(agents_dir, real):
             return False, ".agents directory is blocked"
-    if tool == "read_file" and not found_path:
-        return False, "read_file requires a path inside the checkout"
+    if not found_path:
+        return False, f"{tool} requires a path inside the checkout"
     return True, ""
 
 
@@ -173,11 +178,11 @@ class AgyRunner:
                 "PreToolUse": [
                     {
                         "matcher": "*",
-                        "hooks": [{"type": "command", "command": f"{py} -m prr.agy --hook pre-tool-use"}],
+                        "hooks": [{"type": "command", "command": f"{py} -P -m prr.agy --hook pre-tool-use"}],
                     }
                 ],
                 "SessionStart": [
-                    {"type": "command", "command": f"{py} -m prr.agy --hook session-start"}
+                    {"type": "command", "command": f"{py} -P -m prr.agy --hook session-start"}
                 ],
             }
         }
@@ -211,6 +216,7 @@ class AgyRunner:
 
             argv = _build_argv(self.binary, spec, schema_path)
             env = dict(os.environ)
+            env["PYTHONSAFEPATH"] = "1"
             env["PRR_AGY_ROOT"] = os.path.realpath(spec.cwd)
             env["PRR_AGY_DENIAL_LOG"] = str(denial_path)
             env["PRR_AGY_SYSTEM_PROMPT_FILE"] = str(sys_prompt_path)
