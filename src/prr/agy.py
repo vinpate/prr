@@ -31,9 +31,17 @@ ALLOWED_READ_TOOLS = frozenset({"read_file"})
 PATH_ARG_KEYS = ("Path", "AbsolutePath", "File", "file_path", "path")
 ALLOWED_READ_EXTRA_KEYS = frozenset({"StartLine", "EndLine", "ByteOffset", "offset", "limit"})
 _AGY_SYSTEM_NOTE = (
-    "\nNote: in this environment, use read_file to read files inside the current directory"
-    " (other tools are disabled).\n"
+    "\nIMPORTANT: In this environment, `run_command`, `write_file`, `edit_file` and all shell/git commands"
+    " are disabled and will be denied. Use ONLY `read_file` on paths inside the current directory"
+    " (starting with `.pr-review/context.md`, `.pr-review/diff-*.patch` and `.pr-review/pr-meta.md`),"
+    " then return your structured output.\n"
 )
+_AGY_SESSION_SETTINGS = json.dumps({
+    "toolPermission": "always-proceed",
+    "permissions": {
+        "deny": ["command(*)", "write_file(*)", "edit_file(*)"],
+    },
+})
 
 
 def _inside(root: str, path: str) -> bool:
@@ -139,6 +147,8 @@ def _parse_output(stdout: str, stderr: str, returncode: int, has_schema: bool) -
 
 
 def _build_argv(binary: str, spec: StageSpec, schema_path: Path | None) -> list[str]:
+    # --settings enforces engine-level deny on commands/writes and sets always-proceed so a denied tool call
+    # returns an error to the model instead of soft-denying an "ask" prompt and cancelling the turn in -p mode.
     argv = [
         binary,
         "-p",
@@ -146,6 +156,8 @@ def _build_argv(binary: str, spec: StageSpec, schema_path: Path | None) -> list[
         "--output-format",
         "json",
         "--disable-slash-commands",
+        "--settings",
+        _AGY_SESSION_SETTINGS,
         "--model",
         spec.model,
         "--print-timeout",

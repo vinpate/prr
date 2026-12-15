@@ -78,7 +78,7 @@ class GitHub:
         return data
 
     def clone_bare(self, repo: str, dest: Path) -> None:
-        self._run("repo", "clone", repo, str(dest), "--", "--bare", "--filter=blob:none", "--quiet")
+        self._run("repo", "clone", f"https://github.com/{repo}.git", str(dest), "--", "--bare", "--filter=blob:none", "--quiet")
 
     def search(self, flag: str) -> list[dict]:
         p = self._run("search", "prs", flag, "--state=open", "-L", "50", "--json", SEARCH_FIELDS)

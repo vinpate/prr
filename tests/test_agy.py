@@ -149,6 +149,7 @@ print(json.dumps({{
     assert seen["root"] == os.path.realpath(root)
     assert "Be thorough." in seen["sys_prompt"]
     assert "--disable-slash-commands" in seen["argv"]
+    assert "--settings" in seen["argv"] and "command(*)" in seen["argv"][seen["argv"].index("--settings") + 1]
     assert "--model" in seen["argv"] and "gemini-4-neon-medium" in seen["argv"]
     assert "--effort" in seen["argv"] and "high" in seen["argv"]
     assert "--json-schema" in seen["argv"]
@@ -258,3 +259,19 @@ def test_doctor_agy_does_not_fail_without_claude_login(env, gh, monkeypatch, tmp
     monkeypatch.setattr(doctor, "bundled_cli", lambda: ("", ""))
     cfg = Config(engine="agy", auto_engine="agy")
     assert doctor.run(cfg, Paths.from_env(), gh, smoke_test=False, engine="agy") == 0
+
+
+def test_https_enforced_for_bare_clones_and_git_env(tmp_path, monkeypatch):
+    monkeypatch.delenv("PRR_REMOTE_BASE", raising=False)
+    env = gitops.git_env()
+    assert env["GIT_CONFIG_KEY_2"] == "url.https://github.com/.insteadOf"
+    assert env["GIT_CONFIG_VALUE_2"] == "git@github.com:"
+    assert env["GIT_CONFIG_VALUE_3"] == "ssh://git@github.com/"
+
+    repos = tmp_path / "repos"
+    bare = repos / "acme__mono.git"
+    bare.parent.mkdir(parents=True)
+    gitops.git("init", "--bare", "--quiet", str(bare))
+    gitops.git("remote", "add", "origin", "git@github.com:acme/mono.git", cwd=bare)
+    gitops.ensure_bare_clone("acme/mono", repos, lambda r, d: None)
+    assert gitops.git("remote", "get-url", "origin", cwd=bare).strip() == "https://github.com/acme/mono.git"

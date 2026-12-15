@@ -55,13 +55,17 @@ def git_env() -> dict[str, str]:
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["LC_ALL"] = "C"
     if not os.environ.get("PRR_REMOTE_BASE"):
-        # use gh as the credential helper for github.com for our git calls only
+        # use HTTPS and gh as the credential helper for github.com for our git calls only
         env.update({
-            "GIT_CONFIG_COUNT": "2",
+            "GIT_CONFIG_COUNT": "4",
             "GIT_CONFIG_KEY_0": "credential.https://github.com.helper",
             "GIT_CONFIG_VALUE_0": "",
             "GIT_CONFIG_KEY_1": "credential.https://github.com.helper",
             "GIT_CONFIG_VALUE_1": "!gh auth git-credential",
+            "GIT_CONFIG_KEY_2": "url.https://github.com/.insteadOf",
+            "GIT_CONFIG_VALUE_2": "git@github.com:",
+            "GIT_CONFIG_KEY_3": "url.https://github.com/.insteadOf",
+            "GIT_CONFIG_VALUE_3": "ssh://git@github.com/",
         })
     return env
 
@@ -90,10 +94,11 @@ def slug(s: str) -> str:
 
 
 def ensure_bare_clone(repo: str, repos_dir: Path, gh_clone) -> Path:
-    """One blobless bare clone per repo, reused across reviews."""
+    """One blobless bare clone per repo, reused across reviews (always over HTTPS unless PRR_REMOTE_BASE is set)."""
     bare = repos_dir / f"{slug(repo)}.git"
+    base = os.environ.get("PRR_REMOTE_BASE")
+    https_url = f"https://github.com/{repo}.git"
     if not bare.exists():
-        base = os.environ.get("PRR_REMOTE_BASE")
         tmp = bare.with_suffix(".tmp")
         shutil.rmtree(tmp, ignore_errors=True)
         if base:
@@ -101,6 +106,10 @@ def ensure_bare_clone(repo: str, repos_dir: Path, gh_clone) -> Path:
         else:
             gh_clone(repo, tmp)
         tmp.rename(bare)
+    if not base:
+        current = git("remote", "get-url", "origin", cwd=bare, check=False).strip()
+        if current != https_url:
+            git("remote", "set-url", "origin", https_url, cwd=bare)
     return bare
 
 
