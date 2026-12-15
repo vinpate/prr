@@ -142,6 +142,7 @@ def check(
     store.prune_inbox({w.key for w in current})
     # GitHub drops a PR from review-requested:@me when you review it and lists it again on a re-request
     store.prune_seen({w.key for w in current})
+    store.prune_auto_queue({w.key for w in current} - store.done_keys())
     if snap.first:
         for w in current:
             store.add_seen(w.key)
@@ -153,11 +154,15 @@ def check(
     for w in new:
         store.add_seen(w.key)
         store.add_inbox(w.key, w.reason, w.title, w.url)
+        if cfg.watch_mode == "auto":
+            store.enqueue_auto(w.key)
         log(f"new: {w.key} [{w.reason}] {w.title}")
         ping(f"PR {w.reason}: {w.key}", w.title, w.url)
-    if cfg.watch_mode == "auto" and new and review is not None:
+    if cfg.watch_mode == "auto" and review is not None:
+        by_key = {w.key: w for w in current}
+        queued = [by_key[k] for k in store.auto_queue() if k in by_key]
         ran = 0
-        for w in new:
+        for w in queued:
             if ran >= cfg.auto_max_per_run:
                 log("auto: per-run cap reached; the rest stays in the inbox")
                 break
@@ -169,10 +174,13 @@ def check(
                 continue
             if files > cfg.auto_max_files:
                 log(f"auto: skipped {w.key} ({files} files > auto_max_files)")
+                store.dequeue_auto(w.key)
                 continue
             ran += 1
+            store.dequeue_auto(w.key)
             ok, detail = review(w)
             if ok:
+                store.mark_done(w.key)
                 log(f"auto: reviewed {w.key} -> {detail}")
                 ping(f"Review ready: {w.key}", w.title, f"file://{detail}")
             else:

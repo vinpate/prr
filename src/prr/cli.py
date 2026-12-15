@@ -64,6 +64,7 @@ def parser() -> argparse.ArgumentParser:
     w.add_argument("--interval", type=int, help="seconds between checks (install)")
     w.add_argument("--dry-run", action="store_true")
     w.add_argument("--reset", action="store_true", help="forget what was seen; the next run is a fresh baseline")
+    w.add_argument("--queue-inbox", action="store_true", help="queue unreviewed inbox PRs for auto review")
     w.add_argument("--test-notification", action="store_true")
     st = sub.add_parser("stats", help="what reviews cost and found (from the local log)")
     st.add_argument("--days", type=int, default=30)
@@ -266,6 +267,12 @@ def _watch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, stor
     if args.reset:
         store.reset_watch()
         print("forgot seen PRs; the next run records a fresh baseline")
+        return 0
+    if args.queue_inbox:
+        rows = store.inbox()
+        for key, *_ in rows:
+            store.enqueue_auto(key)
+        print(f"queued {len(rows)} inbox PR(s) for auto review")
         return 0
     log_file = paths.state / "watch.log"
     if log_file.exists() and log_file.stat().st_size > 1_000_000:

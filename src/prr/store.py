@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE TABLE IF NOT EXISTS seen (key TEXT PRIMARY KEY, first_seen TEXT);
 CREATE TABLE IF NOT EXISTS inbox (key TEXT PRIMARY KEY, reason TEXT, title TEXT, url TEXT, since TEXT);
 CREATE TABLE IF NOT EXISTS done (key TEXT PRIMARY KEY, at TEXT);
+CREATE TABLE IF NOT EXISTS auto_queue (key TEXT PRIMARY KEY, queued_at TEXT);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
 MIGRATIONS = ["ALTER TABLE runs ADD COLUMN engine TEXT DEFAULT 'prr'", "ALTER TABLE runs ADD COLUMN billing TEXT DEFAULT 'plan'"]
@@ -114,9 +115,25 @@ class Store:
 
     def mark_done(self, key: str) -> None:
         self.db.execute("INSERT OR REPLACE INTO done VALUES (?,?)", (key, now()))
+        self.db.execute("DELETE FROM auto_queue WHERE key=?", (key,))
+
+    def enqueue_auto(self, key: str, queued_at: str | None = None) -> None:
+        self.db.execute("INSERT OR IGNORE INTO auto_queue VALUES (?,?)", (key, queued_at or now()))
+
+    def dequeue_auto(self, key: str) -> None:
+        self.db.execute("DELETE FROM auto_queue WHERE key=?", (key,))
+
+    def auto_queue(self) -> list[str]:
+        return [r[0] for r in self.db.execute("SELECT key FROM auto_queue ORDER BY queued_at, rowid")]
+
+    def prune_auto_queue(self, keep: set[str]) -> None:
+        for (k,) in self.db.execute("SELECT key FROM auto_queue").fetchall():
+            if k not in keep:
+                self.db.execute("DELETE FROM auto_queue WHERE key=?", (k,))
 
     def reset_watch(self) -> None:
         self.db.execute("DELETE FROM seen")
+        self.db.execute("DELETE FROM auto_queue")
         self.db.execute("DELETE FROM meta WHERE key='baselined'")
 
     def get(self, key: str) -> str | None:

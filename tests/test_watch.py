@@ -147,7 +147,45 @@ def test_auto_mode_caps(env, wgh, capsys, monkeypatch):
     wgh.prs[("acme/mono", 50)] = {"changedFiles": 500}
     calls.clear()
     run(capsys, ["watch"], wgh)
-    assert calls == [] and "skipped acme/mono#50" in (Paths.from_env().state / "watch.log").read_text()
+    assert calls == ["acme/mono#42"] and "skipped acme/mono#50" in (Paths.from_env().state / "watch.log").read_text()
+    calls.clear()
+    run(capsys, ["watch"], wgh)
+    assert calls == []  # drained 42 and dequeued oversized 50; nothing left to re-run
+
+
+def test_queue_inbox_requeues_without_duplicate_new_notifications(env, wgh, capsys, monkeypatch):
+    run(capsys, ["watch"], wgh)  # baseline: acme/mono#7 and other/repo#3 land in inbox
+    calls: list[str] = []
+
+    def fake_review_pr(key, cfg, paths, gh, runner, store, **kw):
+        calls.append(key)
+
+        class Out:
+            class review:  # noqa: N801
+                status = "ok"
+            md = Path("/tmp/fake-report.md")
+        return Out()
+
+    monkeypatch.setattr("prr.app.review_pr", fake_review_pr)
+    monkeypatch.setenv("PRR_WATCH_MODE", "auto")
+    monkeypatch.setenv("PRR_WATCH_REPOS", "acme,other")
+    monkeypatch.setenv("PRR_AUTO_MAX_PER_RUN", "1")
+    wgh.prs[("acme/mono", 7)] = {"changedFiles": 2}
+    wgh.prs[("other/repo", 3)] = {"changedFiles": 2}
+
+    rc, out, _ = run(capsys, ["watch", "--queue-inbox"], wgh)
+    assert rc == 0 and "queued 2 inbox PR(s)" in out
+
+    env["notify_log"].write_text("")
+    run(capsys, ["watch"], wgh)
+    assert len(calls) == 1
+    assert not any(x.startswith("PR review requested:") for x in notes(env))
+    run(capsys, ["watch"], wgh)
+    assert set(calls) == {"acme/mono#7", "other/repo#3"}
+    assert not any(x.startswith("PR review requested:") for x in notes(env))
+    calls.clear()
+    run(capsys, ["watch"], wgh)
+    assert calls == []
 
 
 def test_launchd_path_survives_tool_upgrades():
