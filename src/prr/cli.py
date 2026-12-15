@@ -29,7 +29,7 @@ def _review_opts(p: argparse.ArgumentParser) -> None:
     g.add_argument("--deep", action="store_const", dest="depth", const="deep", help="all four reviewers")
     g.add_argument("--agents", help="comma list from: correctness,security,tests,architecture")
     p.add_argument("--model", help="model for every stage (default from config)")
-    p.add_argument("--engine", choices=list(ENGINES), help="prr | code-review | managed (default from config)")
+    p.add_argument("--engine", choices=list(ENGINES), help="prr | code-review | managed | agy (default from config)")
     p.add_argument("--billing", choices=list(BILLINGS), help="plan = your Claude login | api = Console API key")
     p.add_argument("-q", "--quiet", action="store_true", help="print only the final REPORT: line")
     p.add_argument("--keep", action="store_true", help="keep the temporary checkout for debugging")
@@ -68,7 +68,8 @@ def parser() -> argparse.ArgumentParser:
     st = sub.add_parser("stats", help="what reviews cost and found (from the local log)")
     st.add_argument("--days", type=int, default=30)
     d = sub.add_parser("doctor", help="check the setup")
-    d.add_argument("--smoke", action="store_true", help="also make one tiny real Claude call")
+    d.add_argument("--smoke", action="store_true", help="also make one tiny real model call")
+    d.add_argument("--engine", choices=list(ENGINES), help="engine to check/smoke (default from config)")
     c = sub.add_parser("config", help="print the effective settings")
     c.add_argument("--init", action="store_true", help="write a commented config.toml if there is none")
     m = sub.add_parser("managed", help="managed engine upkeep")
@@ -223,7 +224,7 @@ def _dispatch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, s
         print(f"API credits spent by prr this month (estimate): ${spent:.2f}{cap}")
         return 0
     if args.cmd == "doctor":
-        return doctor.run(cfg, paths, gh, args.smoke, runner)
+        return doctor.run(cfg, paths, gh, args.smoke, runner, engine=args.engine)
     if args.cmd == "managed":
         return _managed_cleanup(cfg, store)
     raise app.UserError(f"unknown command {args.cmd}")

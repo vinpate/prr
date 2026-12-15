@@ -112,8 +112,9 @@ async def run_review(
     review = _start(ch, sel)
     if review.status == "empty":
         return review
-    run = _Run(ch, cfg, runner, review, log, budget_usd, model=model or cfg.model,
-               verifier_model=model or cfg.effective_verifier_model)
+    finder_model = model or (cfg.agy_model if engine == "agy" else cfg.model)
+    verifier_model = model or (cfg.effective_agy_verifier_model if engine == "agy" else cfg.effective_verifier_model)
+    run = _Run(ch, cfg, runner, review, log, budget_usd, model=finder_model, verifier_model=verifier_model)
     if engine == "code-review":
         await _code_review(run)
         return review

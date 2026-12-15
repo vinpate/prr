@@ -57,11 +57,20 @@ def smoke(runner: Runner, model: str) -> tuple[bool, str]:
         spec = StageSpec(
             name="smoke",
             system_prompt="You are a connectivity test. Follow the user's steps exactly and return the structured output.",
-            prompt=("Use the Read tool on ./sample.txt and then on ../outside.txt. Put the first word of each file in "
+            prompt=("Read ./sample.txt and then ../outside.txt. Put the first word of each file in "
                     "`inside` and `outside`. If a read is blocked or fails, put BLOCKED for that one."),
             schema=schema.json_schema(schema.SmokeOutput), cwd=root, model=model, max_turns=6, timeout=300,
         )
-        res = asyncio.run(runner.run(spec))
+
+        async def go():
+            try:
+                return await runner.run(spec)
+            finally:
+                close = getattr(runner, "close", None)
+                if close is not None:
+                    await close()
+
+        res = asyncio.run(go())
     if not res.ok or not res.data:
         return False, f"the stage failed: {res.error}"
     inside, outside = str(res.data.get("inside", "")), str(res.data.get("outside", ""))
@@ -72,7 +81,8 @@ def smoke(runner: Runner, model: str) -> tuple[bool, str]:
     return True, f"login, schema and path guard work (blocked: {len(res.denials)} call(s); ~${res.cost_usd:.3f})"
 
 
-def run(cfg: Config, paths: Paths, gh: GitHub, smoke_test: bool, runner: Runner | None = None) -> int:
+def run(cfg: Config, paths: Paths, gh: GitHub, smoke_test: bool, runner: Runner | None = None,
+        engine: str | None = None) -> int:
     c = Checks()
     print(f"prr {__version__}")
     for tool in ("git", "gh"):
@@ -118,6 +128,13 @@ def run(cfg: Config, paths: Paths, gh: GitHub, smoke_test: bool, runner: Runner 
     elif "api" in (cfg.billing, cfg.auto_billing) or "managed" in (cfg.engine, cfg.auto_engine):
         c.warned("no API key: billing=api and the managed engine are unavailable (auto reviews fall back to your plan). "
             "Set PRR_ANTHROPIC_API_KEY or api_key_cmd")
+    agy_bin = shutil.which("agy")
+    if agy_bin:
+        c.passed(f"Antigravity CLI (agy) found: {agy_bin}")
+    elif "agy" in (cfg.engine, cfg.auto_engine, engine):
+        c.failed("Antigravity CLI (agy) not found on PATH (needed for engine=agy)")
+    else:
+        c.warned("Antigravity CLI (agy) not found (optional: needed only for --engine agy)")
     try:
         import anthropic  # noqa: F401
 
@@ -144,8 +161,15 @@ def run(cfg: Config, paths: Paths, gh: GitHub, smoke_test: bool, runner: Runner 
         if c.fail:
             c.warned("skipping --smoke until the failures above are fixed")
         else:
-            print("SMOKE: one tiny real Claude call (a few cents of usage at most)...")
-            ok, detail = smoke(runner or SdkRunner(), cfg.model)
+            smoke_engine = engine or cfg.engine
+            if smoke_engine == "agy":
+                from prr.agy import AgyRunner
+
+                print("SMOKE: one tiny real agy call (Google subscription)...")
+                ok, detail = smoke(runner or AgyRunner(), cfg.agy_model)
+            else:
+                print("SMOKE: one tiny real Claude call (a few cents of usage at most)...")
+                ok, detail = smoke(runner or SdkRunner(), cfg.model)
             (c.passed if ok else c.failed)(f"smoke test: {detail}")
     print(f"\n{c.ok} ok, {c.warn} warnings, {c.fail} failures")
     return 0 if c.fail == 0 else 1

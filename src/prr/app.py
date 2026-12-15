@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -45,8 +46,14 @@ class ReviewOptions:
 
 
 def choose(cfg: Config, store: Store, opts: ReviewOptions) -> tuple[str, Billing]:
-    """Engine and billing for one review. managed needs API credits."""
+    """Engine and billing for one review. managed needs API credits; agy uses the Google subscription login."""
     engine = opts.engine or (cfg.auto_engine if opts.auto else cfg.engine)
+    if engine == "agy":
+        if opts.billing == "api":
+            raise UserError("the agy engine runs on your Google subscription login (no Anthropic API billing)")
+        b = Billing("plan", {}, None, label_override="Google subscription (Antigravity CLI)")
+        billing_mod.prepare_process(b)
+        return engine, b
     name = opts.billing or (cfg.auto_billing if opts.auto else cfg.billing)
     if engine == "managed":
         if opts.billing == "plan":
@@ -63,6 +70,13 @@ def choose(cfg: Config, store: Store, opts: ReviewOptions) -> tuple[str, Billing
 
 
 def make_runner(engine: str, b: Billing, cfg: Config, store: Store) -> Runner:
+    if engine == "agy":
+        from prr.agy import AgyRunner
+
+        binary = shutil.which("agy")
+        if not binary:
+            raise UserError("agy CLI not found on PATH; install Antigravity CLI and run `agy login`")
+        return AgyRunner(binary=binary, on_event=log)
     if engine == "managed":
         from prr.managed import ManagedRunner
 
@@ -103,7 +117,8 @@ def _finish(ch: Change, cfg: Config, paths: Paths, store: Store, *, runner: Runn
                 await close()
 
     rv = asyncio.run(go())
-    md, js, data = report.write(paths.reviews, ch, rv, opts.model or cfg.model, engine, b.name)
+    fallback_model = opts.model or (cfg.agy_model if engine == "agy" else cfg.model)
+    md, js, data = report.write(paths.reviews, ch, rv, fallback_model, engine, b.name)
     store.log_run(data, md)
     return Outcome(rv, md, js, data)
 

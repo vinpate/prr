@@ -36,7 +36,7 @@ def stable_dir(tool_path: str) -> str:
 def build(prr: str, home: Path, state: Path, interval: int, *, carry: Mapping[str, str] | None = None) -> dict:
     """The job's plist. `carry` holds the variables of the installing shell that the job must see too."""
     path_dirs: list[str] = []
-    for tool in ("gh", "git", "terminal-notifier"):
+    for tool in ("gh", "git", "terminal-notifier", "agy"):
         w = shutil.which(tool)
         if w:
             path_dirs.append(stable_dir(w))

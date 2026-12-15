@@ -31,9 +31,12 @@ class Billing:
     budget_usd: float | None  # per-review cap (client-side estimate), split across stages
     api_key: str = ""
     note: str = ""  # why this mode was chosen over the one asked for, for the log
+    label_override: str = ""
 
     @property
     def label(self) -> str:
+        if self.label_override:
+            return self.label_override
         return "Claude plan (Claude Code limits)" if self.name == "plan" else "API credits (Console)"
 
 

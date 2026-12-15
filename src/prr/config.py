@@ -51,7 +51,7 @@ class Paths:
             p.mkdir(parents=True, exist_ok=True)
 
 
-ENGINES = ("prr", "code-review", "managed")
+ENGINES = ("prr", "code-review", "managed", "agy")
 BILLINGS = ("plan", "api")
 EFFORTS = ("", "low", "medium", "high", "xhigh", "max")  # "" = the model's default
 DEFAULT_AREA_ROOTS = ["packages", "apps", "services", "libs", "crates", "modules", "projects", "plugins", "tools"]
@@ -80,8 +80,10 @@ class Config:
     rules_inline_bytes: int = 24_000
     keep_api_key: bool = False  # True = billing=api may take its key from ANTHROPIC_API_KEY (plan billing always removes it)
     # --- engines and billing ---
-    engine: str = "prr"  # prr | code-review | managed  (manual reviews)
+    engine: str = "prr"  # prr | code-review | managed | agy  (manual reviews)
     auto_engine: str = "prr"  # engine for reviews the watcher starts in auto mode
+    agy_model: str = "gemini-4-neon-medium"  # specialists when engine = agy
+    agy_verifier_model: str = ""  # verifier when engine = agy; empty = same as agy_model
     billing: str = "plan"  # plan = your Claude login | api = Console API key
     auto_billing: str = "api"  # watcher auto reviews; falls back to plan when no API key is configured
     api_key_cmd: str = ""  # command that prints the Console API key (or set PRR_ANTHROPIC_API_KEY)
@@ -108,6 +110,10 @@ class Config:
     @property
     def effective_verifier_effort(self) -> str:
         return self.verifier_effort or self.effort
+
+    @property
+    def effective_agy_verifier_model(self) -> str:
+        return self.agy_verifier_model or self.agy_model
 
     @classmethod
     def load(cls, paths: Paths, env: dict[str, str] | None = None) -> Config:
@@ -184,8 +190,10 @@ EXAMPLE_TOML = """\
 # keep_api_key = false               # true = billing=api may read its key from ANTHROPIC_API_KEY
 
 [engines]
-# engine = "prr"                      # prr | code-review | managed
-# auto_engine = "prr"                 # what the watcher uses in auto mode (prr | code-review | managed)
+# engine = "prr"                      # prr | code-review | managed | agy
+# auto_engine = "prr"                 # what the watcher uses in auto mode (prr | code-review | managed | agy)
+# agy_model = "gemini-4-neon-medium"  # specialists when engine = agy (see `agy models`)
+# agy_verifier_model = ""             # verifier when engine = agy; empty = same as agy_model
 # verify = true                       # also verify code-review findings with prr's verifier
 
 [billing]

@@ -17,6 +17,7 @@ prr stats                     # what reviews cost and found
 | `prr` (default) | your Mac: specialists (correctness, security, tests, architecture) in parallel, then a verifier | `plan` or `api` | everyday reviews |
 | `code-review` | your Mac: Claude Code's own bundled `/code-review` finds; prr's verifier checks | `plan` or `api` | compare with Anthropic's maintained reviewer |
 | `managed` | Anthropic's cloud: the same specialists and verifier as Claude Managed Agents sessions (beta), no network, code uploaded | `api` only | untrusted PRs, or keeping work off your laptop |
+| `agy` | your Mac: the same specialists and verifier through the Antigravity CLI (`agy`) | Google subscription (`agy` login) | use your Google subscription for manual or watcher reviews |
 
 Billing modes:
 - **`plan`**: your Claude login, which uses your Claude Code usage limits. This is the default for reviews you start.
@@ -30,7 +31,7 @@ Billing modes:
 API billing is optional. Set `PRR_ANTHROPIC_API_KEY` in prr's environment (with 1Password, for example, `op run --env-file <env file> -- prr 123 --billing api`), or set `api_key_cmd`, a command that prints the key, run without a shell. prr never stores the key and hands it only to that review's Claude processes. A key command that fails from launchd (1Password locked, a Keychain dialog) makes watcher auto reviews fall back to `plan`, with a line in the watcher log.
 Create the key in Console > Keys.
 
-Examples: `prr 123` (prr engine, plan billing) · `prr 123 --billing api` · `prr 123 --engine code-review` · `prr 123 --engine managed`.
+Examples: `prr 123` (prr engine, plan billing) · `prr 123 --billing api` · `prr 123 --engine code-review` · `prr 123 --engine managed` · `prr 123 --engine agy`.
 
 ## How it works
 
@@ -67,6 +68,7 @@ If a verifier batch fails, its findings are not dropped: the report lists them u
   - answers arrive through `report`, a tool prr defines whose input schema is the stage's output schema, so the answer is structured like a local run's
   - each session has a dollar budget and is interrupted on timeout, then archived, and the uploads are deleted afterwards
   - the cloud environment and one agent per stage type are created once and reused. Repo rules are not part of the agent: they travel in each session's first message, and sessions are archived. `prr managed cleanup` archives the agents
+- **`agy`.** Runs prr's specialists and verifier locally through the Antigravity CLI (`agy -p --output-format json --json-schema ... --disable-slash-commands`) using your Google subscription login (`agy login`). Any `.agents/`, `.agent/`, `_agents/`, `_agent/`, `.gemini/` or `GEMINI.md` in the PR is removed during sanitization, and `prr` installs a temporary `.agents/hooks.json` in the throwaway checkout: `SessionStart` injects the stage system prompt and `PreToolUse` allows only `finish` (structured output) and read-only file inspection strictly inside the checkout, denying shell commands, edits, outside paths and `.agents/`. Set `engine = "agy"` or `auto_engine = "agy"` (with `agy_model` / `agy_verifier_model`, see `agy models`) to use it for manual reviews or the watcher without touching your Claude limits or Anthropic API credits. Test it end to end with `prr doctor --engine agy --smoke`.
 
 ## Set up
 
@@ -101,7 +103,7 @@ Reports live in `~/.local/share/prr/reviews/` as `<repo>-<pr>-<sha>.md` and `.js
 
 A pull request is untrusted input. The confinement items below were checked with the real Claude Code binary against a mock API (see "Test coverage"):
 
-- **No config from the PR.** Every `.claude/`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md` is deleted from the checkout, so a PR cannot add hooks, MCP servers, skills or instructions. On top of that, each stage runs with `setting_sources=[]`.
+- **No config from the PR.** Every `.claude/`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.agents/`, `.agent/`, `_agents/`, `_agent/`, `.gemini/` and `GEMINI.md` is deleted from the checkout, so a PR cannot add hooks, MCP servers, skills or instructions. On top of that, each Claude stage runs with `setting_sources=[]`, and `agy` runs with `--disable-slash-commands` and a `prr`-owned `PreToolUse` guard.
 - **No symlinks.** Every symlink in the checkout is deleted. A link such as `notes.md -> ~/.ssh/id_ed25519` would otherwise let a read leave the checkout.
 - **Reads stay inside the checkout.** The only tools are Read, Grep and Glob, with no allow rules and `permission_mode="dontAsk"`. Claude Code then allows reads inside the working directory and denies everything else. A PreToolUse hook also denies any other tool and any path that resolves outside the checkout. **A bare `Read` allow rule would let it read any file on your machine; the tests check that this stays out.**
 - **No connectors or memory.** Strict MCP config, claude.ai connectors and auto memory are switched off for review runs.
@@ -130,6 +132,7 @@ Plan billing is for personal use. For teams or servers, use a Console API key: `
   ```
 
   `fable` is Claude Code's alias for the latest Fable, so the verifier moves to new releases without a config change. The API behind the `managed` engine takes only full IDs, so that engine turns `opus`, `sonnet`, `haiku` and `fable` into the IDs listed in `MODEL_IDS` in `src/prr/managed.py`. That table follows new releases only when someone edits it; a test fails when an `anthropic` SDK upgrade lists a newer model, which is when to edit it.
+- `agy_model` and `agy_verifier_model`: models for `--engine agy` / `auto_engine = "agy"` (default `gemini-4-neon-medium`; list available IDs with `agy models`), kept separate from `model` / `verifier_model` so Claude aliases like `opus` and `fable` can coexist with `auto_engine = "agy"`.
 - `area_roots`: the folders whose subfolders are packages in your monorepo
 - `watch_repos`
 - `notify_cmd`: your own script, called with title, message and URL. Use it to forward to Slack, ntfy or a phone push.

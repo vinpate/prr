@@ -21,8 +21,11 @@ NOISE_PATHSPECS = [
     ":(exclude,glob)**/*.svg", ":(exclude,glob)**/*.log",
 ]
 
-# Files Claude Code would auto-load as configuration or instructions if they sat in the checkout.
-AUTOLOAD_NAMES = {".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".pr-review"}
+# Files Claude Code or Antigravity CLI would auto-load as configuration or instructions if they sat in the checkout.
+AUTOLOAD_NAMES = {
+    ".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".pr-review",
+    ".agents", ".agent", "_agents", "_agent", ".gemini", "GEMINI.md",
+}
 _AUTOLOAD_FOLDED = {n.casefold() for n in AUTOLOAD_NAMES}
 
 
