@@ -372,3 +372,71 @@ def test_auto_post_creates_pending_review_and_tolerates_post_errors(env, remote,
     assert any("Review ready: acme/mono#7" in x for x in notes(env))
     assert not any("Review failed: acme/mono#7" in x for x in notes(env))
     assert "auto: could not post acme/mono#7" in (Paths.from_env().state / "watch.log").read_text()
+
+
+def test_auto_post_submit_private_scope_and_public_fallback(env, remote, gh, capsys, monkeypatch):
+    import shutil
+
+    from prr.github import GhError
+    from tests.conftest import FakeRunner, pr_data
+
+    for repo in ("Quiet-Robot/cloud-platform", "Quiet-Robot/kip", "other/secret"):
+        dest = env["tmp"] / "remote" / f"{repo}.git"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(remote["bare"], dest)
+        gh.prs[(repo, 7)] = pr_data(
+            remote["head"], remote["base"], url=f"https://github.com/{repo}/pull/7"
+        )
+
+    gh.private_repos = {"Quiet-Robot/cloud-platform", "other/secret"}
+    monkeypatch.setenv("PRR_WATCH_MODE", "auto")
+    monkeypatch.setenv("PRR_WATCH_REPOS", "Quiet-Robot,other")
+    monkeypatch.setenv("PRR_AUTO_POST", "submit")
+    monkeypatch.setenv("PRR_AUTO_SUBMIT_REPOS", "Quiet-Robot")
+    monkeypatch.setenv("PRR_AUTO_MAX_PER_RUN", "5")
+
+    gh.searches["review"] = []
+    run(capsys, ["watch"], gh, runner=FakeRunner())  # baseline empty
+
+    # 1. Private Quiet-Robot repo with blocking finding -> submits REQUEST_CHANGES
+    # 2. Public Quiet-Robot repo with blocking finding -> falls back to private PENDING
+    # 3. Private repo outside auto_submit_repos -> falls back to private PENDING
+    gh.searches["review"] = [
+        item("Quiet-Robot/cloud-platform", 7, "priv fix"),
+        item("Quiet-Robot/kip", 7, "pub fix"),
+        item("other/secret", 7, "other priv"),
+    ]
+    rc, _, _ = run(capsys, ["watch"], gh, runner=FakeRunner())
+    assert rc == 0
+    by_repo = {repo: payload for repo, _, payload in gh.reviews}
+    assert by_repo["Quiet-Robot/cloud-platform"]["event"] == "REQUEST_CHANGES"
+    assert by_repo["Quiet-Robot/cloud-platform"]["body"] == "1 blocking issue."
+    assert "event" not in by_repo["Quiet-Robot/kip"]
+    assert "event" not in by_repo["other/secret"]
+
+    # Clean run (0 findings): private Quiet-Robot -> APPROVE; public Quiet-Robot -> posts nothing (no public trace)
+    gh.reviews.clear()
+    gh.searches["review"] = []
+    run(capsys, ["watch"], gh, runner=FakeRunner(outputs={}))  # drop from seen
+    gh.searches["review"] = [
+        item("Quiet-Robot/cloud-platform", 7, "priv clean"),
+        item("Quiet-Robot/kip", 7, "pub clean"),
+    ]
+    rc, _, _ = run(capsys, ["watch"], gh, runner=FakeRunner(outputs={}))
+    assert rc == 0
+    assert len(gh.reviews) == 1
+    repo, num, payload = gh.reviews[0]
+    assert (repo, num) == ("Quiet-Robot/cloud-platform", 7)
+    assert payload["event"] == "APPROVE" and payload["body"] == "No issues found."
+    assert "comments" not in payload
+
+    # Visibility API failure -> fail closed, fall back to PENDING
+    gh.reviews.clear()
+    gh.searches["review"] = []
+    run(capsys, ["watch"], gh, runner=FakeRunner())  # drop from seen
+    monkeypatch.setattr(gh, "repo_visibility", lambda r: (_ for _ in ()).throw(GhError("HTTP 502")))
+    gh.searches["review"] = [item("Quiet-Robot/cloud-platform", 7, "vis err")]
+    rc, _, _ = run(capsys, ["watch"], gh, runner=FakeRunner())
+    assert rc == 0
+    assert len(gh.reviews) == 1 and "event" not in gh.reviews[0][2]
+    assert "falling back to pending" in (Paths.from_env().state / "watch.log").read_text()

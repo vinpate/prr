@@ -42,8 +42,8 @@ def parser() -> argparse.ArgumentParser:
     r = sub.add_parser("review", help="review a pull request (also: prr <PR>)")
     r.add_argument("target", help="123 | owner/repo#123 | https://github.com/o/r/pull/123")
     r.add_argument("-R", "--repo", help="owner/repo when the target is only a number")
-    r.add_argument("--post", choices=["pending", "comment"], help="post after the review (default: do not post)")
-    r.add_argument("-y", "--yes", action="store_true", help="do not ask before --post comment")
+    r.add_argument("--post", choices=["pending", "submit", "comment"], help="post after the review (default: do not post)")
+    r.add_argument("-y", "--yes", action="store_true", help="do not ask before --post submit or comment")
     _review_opts(r)
     b = sub.add_parser("branch", help="review the current branch's commits (before you open a PR)")
     b.add_argument("--base", help="base branch (default: origin's default branch)")
@@ -51,7 +51,9 @@ def parser() -> argparse.ArgumentParser:
     p = sub.add_parser("post", help="post the SAVED review of a PR (no new Claude run)")
     p.add_argument("target")
     p.add_argument("-R", "--repo")
-    p.add_argument("--comment", action="store_true", help="one PR comment instead of a pending review")
+    pm = p.add_mutually_exclusive_group()
+    pm.add_argument("--submit", action="store_true", help="submit the GitHub review (Approve / Comment / Request changes)")
+    pm.add_argument("--comment", action="store_true", help="one PR comment instead of a pending review")
     p.add_argument("-y", "--yes", action="store_true")
     s = sub.add_parser("show", help="print the latest saved review of a PR")
     s.add_argument("target")
@@ -86,6 +88,42 @@ def _confirm(question: str) -> bool:
     return sys.stdin.readline().strip().lower() in ("y", "yes")
 
 
+def _submit_review(data: dict, meta: dict, gh: GitHub, yes: bool) -> int:
+    ch = data["change"]
+    repo, num = ch["repo"], int(ch["number"])
+    pr_state = str(meta.get("state") or "OPEN")
+    live_author = str((meta.get("author") or {}).get("login") or ch.get("author") or "")
+    try:
+        viewer = gh.whoami()
+    except GhError:
+        viewer = ""
+    view = {**data, "change": {**ch, "author": live_author}}
+    event = post.review_event(view, pr_state=pr_state, viewer=viewer)
+    if not event:
+        app.log(f"{ch['label']} is {pr_state.lower()} with no findings; nothing to submit")
+        return 0
+    if not yes and not _confirm(f"Submit a {event} review on {ch['url']} under your GitHub account?"):
+        app.log("not submitted (use --yes when there is no terminal)")
+        return 1 if not sys.stdin.isatty() else 0
+    inline, fallback = post.submitted_payload(data, event)
+    ok, err = gh.create_review(repo, num, inline)
+    if not ok and "own pull request" in err.lower() and event != "COMMENT":
+        event = "COMMENT"
+        inline, fallback = post.submitted_payload(data, event)
+        ok, err = gh.create_review(repo, num, inline)
+    if ok:
+        n_comments = len(inline.get("comments", []))
+        app.log(f"submitted {event} review with {n_comments} inline comment(s) on {ch['url']}")
+        return 0
+    if "comments" in inline:
+        app.log(f"inline comments were rejected ({err[:160]}); submitting a body-only {event} review instead")
+        ok, err = gh.create_review(repo, num, fallback)
+        if ok:
+            app.log(f"submitted body-only {event} review on {ch['url']}")
+            return 0
+    raise app.UserError(f"could not submit {event} review: {err[:300]}")
+
+
 def _post(data: dict, gh: GitHub, mode: str, yes: bool) -> int:
     ch = data["change"]
     if ch["mode"] != "pr":
@@ -93,7 +131,8 @@ def _post(data: dict, gh: GitHub, mode: str, yes: bool) -> int:
     if data["status"] == "failed":
         raise app.UserError("this review failed; there is nothing to post")
     repo, num = ch["repo"], int(ch["number"])
-    current = gh.pr_view(repo, num).get("headRefOid")
+    meta = gh.pr_view(repo, num)
+    current = meta.get("headRefOid")
     if current != ch["head"]:
         raise app.UserError(f"{ch['label']} has new commits since that review "
                             f"(reviewed {ch['head'][:7]}, now {str(current)[:7]}); run the review again")
@@ -107,6 +146,8 @@ def _post(data: dict, gh: GitHub, mode: str, yes: bool) -> int:
         Path(fh.name).unlink(missing_ok=True)
         app.log(f"posted a comment on {ch['url']}")
         return 0
+    if mode == "submit":
+        return _submit_review(data, meta, gh, yes)
     inline, fallback = post.pending_payload(data)
     if not inline["comments"]:
         app.log("no anchorable findings; nothing to post")
@@ -191,7 +232,8 @@ def _dispatch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, s
         print(f"REPORT: {out.md}")
         return rc
     if args.cmd == "post":
-        return _post(_load_saved(paths, gh, args.target, args.repo), gh, "comment" if args.comment else "pending", args.yes)
+        mode = "comment" if args.comment else ("submit" if args.submit else "pending")
+        return _post(_load_saved(paths, gh, args.target, args.repo), gh, mode, args.yes)
     if args.cmd == "show":
         data = _load_saved(paths, gh, args.target, args.repo)
         print(json.dumps(data, indent=1) if args.json else report.to_markdown(data))
@@ -297,7 +339,16 @@ def _watch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, stor
         ok = out.review.status != "failed"
         if ok and cfg.auto_post:
             try:
-                _post(out.data, pr_gh, cfg.auto_post, yes=True)
+                visibility = "unknown"
+                if cfg.auto_post == "submit":
+                    try:
+                        visibility = pr_gh.repo_visibility(w.repo)
+                    except GhError as e:
+                        wlog(f"auto: could not check visibility of {w.repo} ({e}); falling back to pending")
+                mode = watch.effective_auto_post(cfg, w.repo, visibility)
+                if cfg.auto_post == "submit" and mode == "pending" and visibility != "unknown":
+                    wlog(f"auto: {w.repo} is {visibility} or outside auto_submit_repos; posting pending review instead")
+                _post(out.data, pr_gh, mode, yes=True)
             except (app.UserError, GhError) as e:
                 wlog(f"auto: could not post {w.key}: {e}")
         return ok, str(out.md)

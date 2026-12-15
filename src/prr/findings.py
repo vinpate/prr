@@ -47,6 +47,10 @@ class Finding:
     def label(self) -> str:
         return QUESTION if self.verdict == "PLAUSIBLE" else LABELS[self.severity]
 
+    @property
+    def blocking(self) -> bool:
+        return self.severity == "important" and self.verdict == "CONFIRMED"
+
     def to_dict(self) -> dict:
         d = asdict(self)
         d["label"] = self.label

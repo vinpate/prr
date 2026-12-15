@@ -124,6 +124,7 @@ class FakeGitHub(GitHub):
     logged_in: bool = True
     search_fails: bool = False
     fail_inline: bool = False
+    private_repos: set[str] = field(default_factory=set)
     reviews: list = field(default_factory=list)
     comments: list = field(default_factory=list)
     calls: list = field(default_factory=list)
@@ -136,6 +137,10 @@ class FakeGitHub(GitHub):
 
     def repo_of_cwd(self):
         return "acme/mono"
+
+    def repo_visibility(self, repo):
+        self.calls.append(("repo_visibility", repo))
+        return "private" if repo in self.private_repos else "public"
 
     def pr_view(self, repo, number):
         self.calls.append(("pr_view", repo, number))

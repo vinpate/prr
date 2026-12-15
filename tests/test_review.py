@@ -180,6 +180,84 @@ def test_post_pending_comment_and_guards(env, remote, gh, capsys):
     assert rc == 1 and "no saved review" in err
 
 
+def test_post_submit_events_fallbacks_and_guards(env, remote, gh, capsys):
+    pre = dict(FINDING_A, file="packages/web/src/c.ts", line=1, severity="pre_existing", short_summary="old")
+    fr = FakeRunner(outputs={"correctness": [FINDING_A, pre]})
+    rc, _, err = run_cli(capsys, ["acme/mono#7", "-q", "--light", "--post", "submit", "--yes"], fr, gh)
+    assert rc == 0, err
+    repo, num, payload = gh.reviews[-1]
+    assert (repo, num) == ("acme/mono", 7) and payload["event"] == "REQUEST_CHANGES"
+    assert payload["body"].startswith("1 blocking issue, 1 pre-existing issue.")
+    assert "Draft review generated locally" not in payload["body"]
+    assert "packages/web/src/c.ts:1" in payload["body"]
+    assert [c["path"] for c in payload["comments"]] == ["packages/api/src/a.ts"]
+
+    # interactive guard: no terminal and no --yes posts nothing
+    before = len(gh.reviews)
+    rc, _, err = run_cli(capsys, ["post", "acme/mono#7", "--submit"], fr, gh)
+    assert rc == 1 and len(gh.reviews) == before and "--yes" in err
+
+    # inline rejection falls back to a body-only submitted review with the same event
+    gh.fail_inline = True
+    rc, _, err = run_cli(capsys, ["post", "acme/mono#7", "--submit", "--yes"], fr, gh)
+    assert rc == 0 and "body-only" in err
+    fb = gh.reviews[-1][2]
+    assert fb["event"] == "REQUEST_CHANGES" and "comments" not in fb
+    assert "packages/api/src/a.ts:3" in fb["body"] and "packages/web/src/c.ts:1" in fb["body"]
+    gh.fail_inline = False
+
+    # closed PR downgrades REQUEST_CHANGES -> COMMENT
+    gh.prs[("acme/mono", 7)] = pr_data(remote["head"], remote["base"], state="CLOSED")
+    rc, _, err = run_cli(capsys, ["post", "acme/mono#7", "--submit", "--yes"], fr, gh)
+    assert rc == 0 and gh.reviews[-1][2]["event"] == "COMMENT"
+
+    # own PR downgrades REQUEST_CHANGES -> COMMENT
+    gh.prs[("acme/mono", 7)] = pr_data(remote["head"], remote["base"], author={"login": "me"})
+    rc, _, err = run_cli(capsys, ["post", "acme/mono#7", "--submit", "--yes"], fr, gh)
+    assert rc == 0 and gh.reviews[-1][2]["event"] == "COMMENT"
+
+    # reset to open PR authored by bob for remaining verdict cases
+    gh.prs[("acme/mono", 7)] = pr_data(remote["head"], remote["base"])
+
+    # only nit -> COMMENT
+    nit = dict(FINDING_A, severity="nit", short_summary="style")
+    rc, _, err = run_cli(capsys, ["acme/mono#7", "-q", "--light", "--post", "submit", "--yes"],
+                         FakeRunner(outputs={"correctness": [nit]}), gh)
+    assert rc == 0, err
+    assert gh.reviews[-1][2]["event"] == "COMMENT" and gh.reviews[-1][2]["body"] == "1 nit."
+
+    # PLAUSIBLE important finding -> non-blocking question -> COMMENT
+    rc, _, err = run_cli(capsys, ["acme/mono#7", "-q", "--light", "--post", "submit", "--yes"],
+                         FakeRunner(outputs={"correctness": [FINDING_A]}, verdict="PLAUSIBLE"), gh)
+    assert rc == 0, err
+    assert gh.reviews[-1][2]["event"] == "COMMENT" and gh.reviews[-1][2]["body"] == "1 question."
+
+    # partial run with 0 verified findings -> COMMENT (never auto-APPROVE)
+    rc, _, err = run_cli(capsys, ["acme/mono#7", "-q", "--light", "--post", "submit", "--yes"],
+                         FakeRunner(outputs={"correctness": []}, fail={"security"}), gh)
+    assert rc == 0, err
+    assert gh.reviews[-1][2]["event"] == "COMMENT" and "Partial review:" in gh.reviews[-1][2]["body"]
+    assert "comments" not in gh.reviews[-1][2]
+
+    # zero findings on complete run -> APPROVE
+    rc, _, err = run_cli(capsys, ["acme/mono#7", "-q", "--light", "--post", "submit", "--yes"],
+                         FakeRunner(outputs={"correctness": []}), gh)
+    assert rc == 0, err
+    assert gh.reviews[-1][2]["event"] == "APPROVE" and gh.reviews[-1][2]["body"] == "No issues found."
+    assert "comments" not in gh.reviews[-1][2]
+
+    # closed PR with zero findings -> nothing submitted
+    before = len(gh.reviews)
+    gh.prs[("acme/mono", 7)] = pr_data(remote["head"], remote["base"], state="CLOSED")
+    rc, _, err = run_cli(capsys, ["post", "acme/mono#7", "--submit", "--yes"], FakeRunner(outputs={}), gh)
+    assert rc == 0 and len(gh.reviews) == before and "nothing to submit" in err
+
+    # own PR with zero findings -> downgrades APPROVE to COMMENT
+    gh.prs[("acme/mono", 7)] = pr_data(remote["head"], remote["base"], author={"login": "me"})
+    rc, _, err = run_cli(capsys, ["post", "acme/mono#7", "--submit", "--yes"], FakeRunner(outputs={}), gh)
+    assert rc == 0 and gh.reviews[-1][2]["event"] == "COMMENT"
+
+
 def test_show_and_keep(env, remote, gh, capsys):
     fr = FakeRunner()
     run_cli(capsys, ["acme/mono#7", "-q", "--light", "--keep"], fr, gh)

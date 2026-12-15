@@ -70,6 +70,12 @@ class GitHub:
             return None
         return p.stdout.strip() or None
 
+    def repo_visibility(self, repo: str) -> str:
+        if not valid_repo(repo):
+            raise ValueError(f"bad repository name: {repo!r}")
+        p = self._run("api", f"repos/{repo}", "-q", ".private")
+        return "private" if p.stdout.strip().lower() == "true" else "public"
+
     def pr_view(self, repo: str, number: int) -> dict:
         p = self._run("pr", "view", str(number), "-R", repo, "--json", PR_FIELDS)
         data = json.loads(p.stdout)
