@@ -287,14 +287,20 @@ def _watch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, stor
     accounts = [gh.for_config(os.path.expanduser(d)) for d in cfg.watch_gh_configs] or [gh]
 
     def auto_review(w: watch.Waiting) -> tuple[bool, str]:
+        pr_gh = gh.for_config(w.gh_config) if w.gh_config else gh
         try:
             # git's credential helper is `gh auth git-credential`: it must see the same login as gh
             with _gh_config_env(w.gh_config):
-                out = app.review_pr(w.key, cfg, paths, gh.for_config(w.gh_config) if w.gh_config else gh, runner,
-                                    store, opts=app.ReviewOptions(auto=True))
+                out = app.review_pr(w.key, cfg, paths, pr_gh, runner, store, opts=app.ReviewOptions(auto=True))
         except Exception as e:  # keep the watcher alive whatever happens in one review
             return False, f"{type(e).__name__}: {e}"
-        return out.review.status != "failed", str(out.md)
+        ok = out.review.status != "failed"
+        if ok and cfg.auto_post:
+            try:
+                _post(out.data, pr_gh, cfg.auto_post, yes=True)
+            except (app.UserError, GhError) as e:
+                wlog(f"auto: could not post {w.key}: {e}")
+        return ok, str(out.md)
 
     if args.dry_run:
         return _watch_preview(cfg, store, accounts, wlog)

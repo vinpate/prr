@@ -53,6 +53,7 @@ class Paths:
 
 ENGINES = ("prr", "code-review", "managed", "agy")
 BILLINGS = ("plan", "api")
+POST_MODES = ("", "pending", "comment")
 EFFORTS = ("", "low", "medium", "high", "xhigh", "max")  # "" = the model's default
 DEFAULT_AREA_ROOTS = ["packages", "apps", "services", "libs", "crates", "modules", "projects", "plugins", "tools"]
 DEFAULT_WATCH_IGNORE_AUTHORS = ["dependabot"]
@@ -102,6 +103,7 @@ class Config:
     watch_interval: int = 600
     auto_max_per_run: int = 2
     auto_max_files: int = 60
+    auto_post: str = ""  # "" | pending | comment
     # --- notifications ---
     notify_cmd: str = ""  # executable called as: CMD TITLE MESSAGE URL
 
@@ -144,6 +146,8 @@ class Config:
         if cfg.watch_mode == "auto" and not cfg.watch_repos:
             # auto mode reviews untrusted PRs with nobody watching: only in repos you name
             raise ValueError("watch_mode = 'auto' needs watch_repos: the owners or owner/repo it may review")
+        if cfg.auto_post not in POST_MODES:
+            raise ValueError("auto_post must be empty, 'pending' or 'comment'")
         for key in ("engine", "auto_engine"):
             if getattr(cfg, key) not in ENGINES:
                 raise ValueError(f"{key} must be one of {', '.join(ENGINES)}")
@@ -216,6 +220,7 @@ EXAMPLE_TOML = """\
 # watch_interval = 600
 # auto_max_per_run = 2
 # auto_max_files = 60
+# auto_post = ""                      # "" (local report only) | "pending" (private PENDING GitHub review) | "comment"
 
 [notify]
 # notify_cmd = "/Users/me/.local/bin/my-notify"  # called as: CMD TITLE MESSAGE URL

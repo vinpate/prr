@@ -335,3 +335,40 @@ def test_watch_skips_dependabot_by_default_but_manual_review_works(env, remote, 
     rc, out, err = run(capsys, ["acme/mono#7", "-q", "--light"], gh, runner=FakeRunner())
     assert rc == 0, err
     assert "REPORT: " in out
+
+
+def test_auto_post_creates_pending_review_and_tolerates_post_errors(env, remote, gh, capsys, monkeypatch):
+    from prr.config import Config
+    from tests.conftest import FakeRunner
+
+    monkeypatch.setenv("PRR_AUTO_POST", "bogus")
+    with pytest.raises(ValueError, match="auto_post"):
+        Config.load(Paths.from_env())
+
+    monkeypatch.setenv("PRR_WATCH_MODE", "auto")
+    monkeypatch.setenv("PRR_WATCH_REPOS", "acme")
+    monkeypatch.setenv("PRR_AUTO_POST", "pending")
+    gh.searches["review"] = []
+    run(capsys, ["watch"], gh, runner=FakeRunner())  # baseline empty
+
+    gh.searches["review"] = [item("acme/mono", 7, "Add retry")]
+    env["notify_log"].write_text("")
+    rc, _, _ = run(capsys, ["watch"], gh, runner=FakeRunner())
+    assert rc == 0
+    assert len(gh.reviews) == 1
+    repo, num, payload = gh.reviews[0]
+    assert (repo, num) == ("acme/mono", 7) and "event" not in payload
+    assert [c["path"] for c in payload["comments"]] == ["packages/api/src/a.ts"]
+    assert any("Review ready: acme/mono#7" in x for x in notes(env))
+
+    # if GitHub rejects posting (e.g. an existing pending review), the completed review still succeeds
+    monkeypatch.setattr(gh, "create_review", lambda r, n, p: (False, "422 pending review already exists"))
+    gh.searches["review"] = []
+    run(capsys, ["watch"], gh, runner=FakeRunner())  # drop from seen
+    gh.searches["review"] = [item("acme/mono", 7, "Add retry")]
+    env["notify_log"].write_text("")
+    rc, _, _ = run(capsys, ["watch"], gh, runner=FakeRunner())
+    assert rc == 0
+    assert any("Review ready: acme/mono#7" in x for x in notes(env))
+    assert not any("Review failed: acme/mono#7" in x for x in notes(env))
+    assert "auto: could not post acme/mono#7" in (Paths.from_env().state / "watch.log").read_text()

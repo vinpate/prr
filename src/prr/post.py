@@ -5,7 +5,7 @@ from __future__ import annotations
 from prr.findings import Finding, comment_body
 from prr.report import body_of, safe_md, to_markdown
 
-INTRO = "Draft review generated locally with Claude Code (prr). Unverified by a person: read each comment before you submit."
+INTRO = "Draft review generated locally (prr). Unverified by a person: read each comment before you submit."
 
 
 def pending_payload(data: dict) -> tuple[dict, dict]:
