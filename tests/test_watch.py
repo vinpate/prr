@@ -310,3 +310,28 @@ def test_github_login_folder_reaches_gh(monkeypatch):
     monkeypatch.setattr("prr.github.subprocess.run", fake_run)
     GitHub().for_config("/gh/work").auth_ok()
     assert seen.get("GH_CONFIG_DIR") == "/gh/work"
+
+
+def test_watch_skips_dependabot_by_default_but_manual_review_works(env, remote, gh, capsys, monkeypatch):
+    from tests.conftest import FakeRunner
+
+    wgh = FakeGitHub()
+    wgh.searches["review"] = [
+        item("acme/mono", 1, "human PR", author="alice"),
+        item("acme/mono", 2, "bump a", author="dependabot[bot]"),
+        item("acme/mono", 3, "bump b", author="app/dependabot"),
+        item("acme/mono", 4, "bump c", author="Dependabot"),
+    ]
+    rc, out, _ = run(capsys, ["watch", "--dry-run"], wgh)
+    assert rc == 0 and "waiting: 1" in out and "acme/mono#1" in out and "acme/mono#2" not in out
+
+    monkeypatch.setenv("PRR_WATCH_IGNORE_AUTHORS", "")
+    rc, out, _ = run(capsys, ["watch", "--dry-run"], wgh)
+    assert rc == 0 and "waiting: 4" in out
+    monkeypatch.delenv("PRR_WATCH_IGNORE_AUTHORS")
+
+    # manual prr review still reviews Dependabot PRs
+    gh.prs[("acme/mono", 7)]["author"] = {"login": "dependabot[bot]"}
+    rc, out, err = run(capsys, ["acme/mono#7", "-q", "--light"], gh, runner=FakeRunner())
+    assert rc == 0, err
+    assert "REPORT: " in out

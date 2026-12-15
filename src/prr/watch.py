@@ -67,11 +67,16 @@ def _allowed(repo: str, allow: list[str]) -> bool:
     return not allow or repo in allow or repo.split("/")[0] in allow
 
 
+def _norm_author(login: str) -> str:
+    return login.strip().casefold().removeprefix("app/").removesuffix("[bot]")
+
+
 def collect(gh: GitHub, cfg: Config, me: str) -> list[Waiting]:
     """Raises GhError if any search fails: an outage must never look like 'nothing is waiting'."""
     batches = [("review requested", gh.search("--review-requested=@me"))]
     if cfg.watch_include_assigned:
         batches.append(("assigned", gh.search("--assignee=@me")))
+    ignored = {_norm_author(a) for a in cfg.watch_ignore_authors if a.strip()}
     out: dict[str, Waiting] = {}
     for reason, items in batches:
         for it in items:
@@ -80,7 +85,10 @@ def collect(gh: GitHub, cfg: Config, me: str) -> list[Waiting]:
                 m = _REPO_FROM_URL.match(str(it.get("url", "")))
                 repo = m.group(1) if m else ""
             number = it.get("number")
-            if not repo or not isinstance(number, int) or it.get("isDraft") or (it.get("author") or {}).get("login") == me:
+            author = str((it.get("author") or {}).get("login") or "")
+            if not repo or not isinstance(number, int) or it.get("isDraft") or author == me:
+                continue
+            if author and _norm_author(author) in ignored:
                 continue
             if not _allowed(repo, cfg.watch_repos):
                 continue

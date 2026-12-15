@@ -55,6 +55,7 @@ ENGINES = ("prr", "code-review", "managed", "agy")
 BILLINGS = ("plan", "api")
 EFFORTS = ("", "low", "medium", "high", "xhigh", "max")  # "" = the model's default
 DEFAULT_AREA_ROOTS = ["packages", "apps", "services", "libs", "crates", "modules", "projects", "plugins", "tools"]
+DEFAULT_WATCH_IGNORE_AUTHORS = ["dependabot"]
 
 
 @dataclass
@@ -95,6 +96,7 @@ class Config:
     # --- watcher ---
     watch_mode: str = "notify"  # notify | auto
     watch_repos: list[str] = field(default_factory=list)  # owners or owner/repo; empty = all
+    watch_ignore_authors: list[str] = field(default_factory=lambda: list(DEFAULT_WATCH_IGNORE_AUTHORS))
     watch_include_assigned: bool = False
     watch_gh_configs: list[str] = field(default_factory=list)  # gh config folders to search; empty = the environment's
     watch_interval: int = 600
@@ -208,6 +210,7 @@ EXAMPLE_TOML = """\
 [watch]
 # watch_mode = "notify"              # notify (free) | auto (also reviews new PRs in watch_repos, capped)
 # watch_repos = ["my-org", "me/side-project"]   # empty = all repos
+# watch_ignore_authors = ["dependabot"]         # skipped by watch/auto (manual prr <PR> still reviews them)
 # watch_include_assigned = false   # true = also PRs merely assigned to you
 # watch_gh_configs = ["~/.config/gh", "~/.config/gh/work"]   # search with each gh login (GH_CONFIG_DIR); empty = current
 # watch_interval = 600
