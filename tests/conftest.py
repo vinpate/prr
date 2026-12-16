@@ -160,7 +160,7 @@ class FakeGitHub(GitHub):
             return list(self.searches.get("changes", []))
         return list(self.searches["review" if any("review-requested" in f for f in flags) else "assigned"])
 
-    def changes_requested_commit(self, repo, number, login):
+    def open_review_commit(self, repo, number, login):
         return self.review_commits.get((repo, number), "")
 
     def create_review(self, repo, number, payload):

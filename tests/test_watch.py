@@ -479,7 +479,7 @@ def test_auto_post_submit_keeps_partial_reviews_private(env, remote, gh, capsys,
     assert gh.reviews == []
 
 
-def test_new_commits_after_changes_requested_are_re_reviewed(env, wgh, capsys, monkeypatch):
+def test_new_commits_after_my_review_are_re_reviewed(env, wgh, capsys, monkeypatch):
     wgh.searches = {"review": [], "assigned": [], "changes": []}
     run(capsys, ["watch"], wgh)  # baseline empty
     calls: list[str] = []
@@ -503,7 +503,7 @@ def test_new_commits_after_changes_requested_are_re_reviewed(env, wgh, capsys, m
     env["notify_log"].write_text("")
     run(capsys, ["watch"], wgh)
     assert calls == ["acme/mono#7"]
-    assert any(n.startswith("PR updated after changes requested: acme/mono#7|") for n in notes(env))
+    assert any(n.startswith("PR updated since my review: acme/mono#7|") for n in notes(env))
 
     calls.clear()
     run(capsys, ["watch"], wgh)

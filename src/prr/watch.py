@@ -16,14 +16,14 @@ from prr.notify import Delivery, notify
 from prr.store import Store
 
 _REPO_FROM_URL = re.compile(r"^https://[^/]+/([^/]+/[^/]+)/pull/\d+")
-UPDATED = "updated after changes requested"
+UPDATED = "updated since my review"
 
 
 @dataclass
 class Waiting:
     repo: str
     number: int
-    reason: str  # "review requested" | "assigned" | "updated after changes requested"
+    reason: str  # "review requested" | "assigned" | "updated since my review"
     title: str
     url: str
     gh_config: str = ""  # the gh config folder of the login that sees this PR ("" = the environment's)
@@ -124,7 +124,7 @@ def collect(gh: GitHub, cfg: Config, me: str) -> list[Waiting]:
             repo, number, title, url = info
             w = Waiting(repo, number, reason, title, url, gh.config_dir)
             out.setdefault(w.key, w)
-    for it in gh.search("--reviewed-by=@me", "--review=changes_requested"):
+    for it in gh.search("--reviewed-by=@me"):
         info = _eligible(it, cfg, me, ignored)
         if not info:
             continue
@@ -133,7 +133,7 @@ def collect(gh: GitHub, cfg: Config, me: str) -> list[Waiting]:
         if key in out:
             continue
         head = str(gh.pr_view(repo, number).get("headRefOid") or "")
-        reviewed = gh.changes_requested_commit(repo, number, me)
+        reviewed = gh.open_review_commit(repo, number, me)
         if reviewed and head and head != reviewed:
             out[key] = Waiting(repo, number, UPDATED, title, url, gh.config_dir, head=head)
     return list(out.values())

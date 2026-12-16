@@ -180,7 +180,7 @@ def test_post_pending_comment_and_guards(env, remote, gh, capsys):
     assert rc == 1 and "no saved review" in err
 
 
-def test_post_submit_events_fallbacks_and_guards(env, remote, gh, capsys):
+def test_post_submit_events_fallbacks_and_guards(env, remote, gh, capsys, monkeypatch):
     pre = dict(FINDING_A, file="packages/web/src/c.ts", line=1, severity="pre_existing", short_summary="old")
     fr = FakeRunner(outputs={"correctness": [FINDING_A, pre]})
     rc, _, err = run_cli(capsys, ["acme/mono#7", "-q", "--light", "--post", "submit", "--yes"], fr, gh)
@@ -191,6 +191,13 @@ def test_post_submit_events_fallbacks_and_guards(env, remote, gh, capsys):
     assert "Draft review generated locally" not in payload["body"]
     assert "packages/web/src/c.ts:1" in payload["body"]
     assert [c["path"] for c in payload["comments"]] == ["packages/api/src/a.ts"]
+
+    # blocking_verdict = comment submits blocking findings as COMMENT instead of REQUEST_CHANGES
+    monkeypatch.setenv("PRR_BLOCKING_VERDICT", "comment")
+    rc, _, err = run_cli(capsys, ["post", "acme/mono#7", "--submit", "--yes"], fr, gh)
+    assert rc == 0 and gh.reviews[-1][2]["event"] == "COMMENT"
+    assert gh.reviews[-1][2]["body"].startswith("1 blocking issue")
+    monkeypatch.delenv("PRR_BLOCKING_VERDICT")
 
     # interactive guard: no terminal and no --yes posts nothing
     before = len(gh.reviews)

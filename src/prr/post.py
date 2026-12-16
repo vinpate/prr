@@ -19,7 +19,14 @@ def _finding_bullets(fs: list[Finding]) -> str:
     )
 
 
-def review_event(data: dict, *, pr_state: str = "OPEN", viewer: str = "", is_draft: bool = False) -> str:
+def review_event(
+    data: dict,
+    *,
+    pr_state: str = "OPEN",
+    viewer: str = "",
+    is_draft: bool = False,
+    blocking_event: str = "REQUEST_CHANGES",
+) -> str:
     """GitHub review event ('REQUEST_CHANGES' | 'COMMENT' | 'APPROVE'), or '' when nothing should be submitted.
 
     Only blocking findings hold a PR back: nits, questions and pre-existing issues ride along as comments on an
@@ -28,7 +35,7 @@ def review_event(data: dict, *, pr_state: str = "OPEN", viewer: str = "", is_dra
     fs = [Finding.from_dict(f) for f in data["findings"]]
     partial = data["status"] == "partial" or bool(data.get("unverified"))
     if any(f.blocking for f in fs):
-        event = "REQUEST_CHANGES"
+        event = blocking_event
     elif partial:
         event = "COMMENT"
     else:

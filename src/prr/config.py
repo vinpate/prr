@@ -54,6 +54,7 @@ class Paths:
 ENGINES = ("prr", "code-review", "managed", "agy")
 BILLINGS = ("plan", "api")
 POST_MODES = ("", "pending", "submit", "comment")
+BLOCKING_VERDICTS = ("request_changes", "comment")
 EFFORTS = ("", "low", "medium", "high", "xhigh", "max")  # "" = the model's default
 DEFAULT_AREA_ROOTS = ["packages", "apps", "services", "libs", "crates", "modules", "projects", "plugins", "tools"]
 DEFAULT_WATCH_IGNORE_AUTHORS = ["dependabot"]
@@ -105,6 +106,7 @@ class Config:
     auto_max_files: int = 60
     auto_post: str = ""  # "" | pending | submit | comment
     auto_submit_repos: list[str] = field(default_factory=list)  # owners or owner/repo allowed for auto_post = "submit"; empty = all private watch_repos
+    blocking_verdict: str = "request_changes"  # GitHub event for blocking findings when submitting: request_changes | comment
     # --- notifications ---
     notify_cmd: str = ""  # executable called as: CMD TITLE MESSAGE URL
 
@@ -119,6 +121,10 @@ class Config:
     @property
     def effective_agy_verifier_model(self) -> str:
         return self.agy_verifier_model or self.agy_model
+
+    @property
+    def blocking_event(self) -> str:
+        return "COMMENT" if self.blocking_verdict == "comment" else "REQUEST_CHANGES"
 
     @classmethod
     def load(cls, paths: Paths, env: dict[str, str] | None = None) -> Config:
@@ -149,6 +155,8 @@ class Config:
             raise ValueError("watch_mode = 'auto' needs watch_repos: the owners or owner/repo it may review")
         if cfg.auto_post not in POST_MODES:
             raise ValueError("auto_post must be empty, 'pending', 'submit' or 'comment'")
+        if cfg.blocking_verdict not in BLOCKING_VERDICTS:
+            raise ValueError("blocking_verdict must be 'request_changes' or 'comment'")
         for key in ("engine", "auto_engine"):
             if getattr(cfg, key) not in ENGINES:
                 raise ValueError(f"{key} must be one of {', '.join(ENGINES)}")
@@ -223,6 +231,7 @@ EXAMPLE_TOML = """\
 # auto_max_files = 60
 # auto_post = ""                      # "" (local report only) | "pending" | "submit" (complete reviews on private repos only; others get pending) | "comment"
 # auto_submit_repos = []              # limit auto_post = "submit" to these owners or owner/repo (empty = any private repo in watch_repos)
+# blocking_verdict = "request_changes"   # or "comment": blocking findings never block a merge; a fixed PR is still re-reviewed and approved
 
 [notify]
 # notify_cmd = "/Users/me/.local/bin/my-notify"  # called as: CMD TITLE MESSAGE URL

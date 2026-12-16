@@ -88,7 +88,7 @@ def _confirm(question: str) -> bool:
     return sys.stdin.readline().strip().lower() in ("y", "yes")
 
 
-def _submit_review(data: dict, meta: dict, gh: GitHub, yes: bool) -> int:
+def _submit_review(data: dict, meta: dict, gh: GitHub, yes: bool, blocking_event: str = "REQUEST_CHANGES") -> int:
     ch = data["change"]
     repo, num = ch["repo"], int(ch["number"])
     pr_state = str(meta.get("state") or "OPEN")
@@ -98,7 +98,9 @@ def _submit_review(data: dict, meta: dict, gh: GitHub, yes: bool) -> int:
     except GhError:
         viewer = ""
     view = {**data, "change": {**ch, "author": live_author}}
-    event = post.review_event(view, pr_state=pr_state, viewer=viewer, is_draft=bool(meta.get("isDraft")))
+    event = post.review_event(
+        view, pr_state=pr_state, viewer=viewer, is_draft=bool(meta.get("isDraft")), blocking_event=blocking_event
+    )
     if not event:
         app.log(f"{ch['label']} is {pr_state.lower()} with no findings; nothing to submit")
         return 0
@@ -124,7 +126,7 @@ def _submit_review(data: dict, meta: dict, gh: GitHub, yes: bool) -> int:
     raise app.UserError(f"could not submit {event} review: {err[:300]}")
 
 
-def _post(data: dict, gh: GitHub, mode: str, yes: bool) -> int:
+def _post(data: dict, gh: GitHub, mode: str, yes: bool, blocking_event: str = "REQUEST_CHANGES") -> int:
     ch = data["change"]
     if ch["mode"] != "pr":
         raise app.UserError("only pull request reviews can be posted")
@@ -147,7 +149,7 @@ def _post(data: dict, gh: GitHub, mode: str, yes: bool) -> int:
         app.log(f"posted a comment on {ch['url']}")
         return 0
     if mode == "submit":
-        return _submit_review(data, meta, gh, yes)
+        return _submit_review(data, meta, gh, yes, blocking_event)
     inline, fallback = post.pending_payload(data)
     if not inline["comments"]:
         app.log("no anchorable findings; nothing to post")
@@ -228,12 +230,12 @@ def _dispatch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, s
             app.log("the review failed (usage limit or spend cap reached? run: prr doctor). Details in the report.")
             rc = 1
         elif args.cmd == "review" and args.post:
-            rc = _post(out.data, gh, args.post, args.yes)
+            rc = _post(out.data, gh, args.post, args.yes, cfg.blocking_event)
         print(f"REPORT: {out.md}")
         return rc
     if args.cmd == "post":
         mode = "comment" if args.comment else ("submit" if args.submit else "pending")
-        return _post(_load_saved(paths, gh, args.target, args.repo), gh, mode, args.yes)
+        return _post(_load_saved(paths, gh, args.target, args.repo), gh, mode, args.yes, cfg.blocking_event)
     if args.cmd == "show":
         data = _load_saved(paths, gh, args.target, args.repo)
         print(json.dumps(data, indent=1) if args.json else report.to_markdown(data))
@@ -355,7 +357,7 @@ def _watch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, stor
                         wlog(f"auto: {w.key} review is partial (a stage or the verifier failed); posting pending review instead")
                     elif visibility != "unknown":
                         wlog(f"auto: {w.repo} is {visibility} or outside auto_submit_repos; posting pending review instead")
-                _post(out.data, pr_gh, mode, yes=True)
+                _post(out.data, pr_gh, mode, yes=True, blocking_event=cfg.blocking_event)
             except (app.UserError, GhError) as e:
                 wlog(f"auto: could not post {w.key}: {e}")
         return ok, str(out.md)

@@ -271,3 +271,37 @@ def test_auto_mode_needs_watch_repos(env):
     with pytest.raises(ValueError, match="watch_repos"):
         Config.load(Paths.from_env(), env={"PRR_WATCH_MODE": "auto"})
     assert Config.load(Paths.from_env(), env={"PRR_WATCH_MODE": "auto", "PRR_WATCH_REPOS": "acme"}).watch_repos == ["acme"]
+
+
+def test_blocking_verdict_config(env):
+    with pytest.raises(ValueError, match="blocking_verdict"):
+        Config.load(Paths.from_env(), env={"PRR_BLOCKING_VERDICT": "block"})
+    assert Config(blocking_verdict="comment").blocking_event == "COMMENT"
+    assert Config(blocking_verdict="request_changes").blocking_event == "REQUEST_CHANGES"
+
+
+def test_open_review_commit_tracks_latest_unresolved_review(monkeypatch):
+    import json
+
+    from prr.github import GitHub
+
+    payloads: list[list[dict]] = []
+
+    def fake_run(cmd, **kw):
+        return type("P", (), {"returncode": 0, "stdout": json.dumps(payloads.pop(0)), "stderr": ""})()
+
+    monkeypatch.setattr("prr.github.subprocess.run", fake_run)
+    payloads.append([
+        {"user": {"login": "me"}, "state": "COMMENTED", "commit_id": "c1"},
+        {"user": {"login": "other"}, "state": "APPROVED", "commit_id": "c9"},
+        {"user": {"login": "me"}, "state": "APPROVED", "commit_id": "c2"},
+        {"user": {"login": "me"}, "state": "COMMENTED", "commit_id": "c3"},
+        {"user": {"login": "me"}, "state": "PENDING", "commit_id": "c4"},
+    ])
+    assert GitHub().open_review_commit("acme/mono", 7, "me") == "c3"
+
+    payloads.append([
+        {"user": {"login": "me"}, "state": "CHANGES_REQUESTED", "commit_id": "c1"},
+        {"user": {"login": "me"}, "state": "APPROVED", "commit_id": "c2"},
+    ])
+    assert GitHub().open_review_commit("acme/mono", 7, "me") == ""

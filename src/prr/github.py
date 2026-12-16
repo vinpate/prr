@@ -90,17 +90,21 @@ class GitHub:
         p = self._run("search", "prs", *flags, "--state=open", "-L", "50", "--json", SEARCH_FIELDS)
         return json.loads(p.stdout or "[]")
 
-    def changes_requested_commit(self, repo: str, number: int, login: str) -> str:
-        """Commit of `login`'s CHANGES_REQUESTED review while it is still their latest verdict on the PR, else ''."""
+    def open_review_commit(self, repo: str, number: int, login: str) -> str:
+        """Commit of `login`'s latest unresolved review (CHANGES_REQUESTED or COMMENTED after their last APPROVED/DISMISSED), else ''."""
         if not valid_repo(repo):
             raise ValueError(f"bad repository name: {repo!r}")
         p = self._run("api", f"repos/{repo}/pulls/{number}/reviews?per_page=100")
-        mine = [r for r in json.loads(p.stdout or "[]")
-                if str((r.get("user") or {}).get("login") or "").casefold() == login.casefold()
-                and r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")]
-        if not mine or mine[-1].get("state") != "CHANGES_REQUESTED":
-            return ""
-        return str(mine[-1].get("commit_id") or "")
+        last = ""
+        for r in json.loads(p.stdout or "[]"):
+            if str((r.get("user") or {}).get("login") or "").casefold() != login.casefold():
+                continue
+            state = r.get("state")
+            if state in ("APPROVED", "DISMISSED"):
+                last = ""
+            elif state in ("CHANGES_REQUESTED", "COMMENTED"):
+                last = str(r.get("commit_id") or "")
+        return last
 
     def create_review(self, repo: str, number: int, payload: dict) -> tuple[bool, str]:
         p = self._run("api", "-X", "POST", f"repos/{repo}/pulls/{number}/reviews", "--input", "-",
