@@ -117,6 +117,10 @@ class Store:
         self.db.execute("INSERT OR REPLACE INTO done VALUES (?,?)", (key, now()))
         self.db.execute("DELETE FROM auto_queue WHERE key=?", (key,))
 
+    def forget_done(self, key: str) -> None:
+        """A PR that asks again (re-request or new commits) is not finished, whatever an earlier review did."""
+        self.db.execute("DELETE FROM done WHERE key=?", (key,))
+
     def enqueue_auto(self, key: str, queued_at: str | None = None) -> None:
         self.db.execute("INSERT OR IGNORE INTO auto_queue VALUES (?,?)", (key, queued_at or now()))
 

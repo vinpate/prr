@@ -16,20 +16,26 @@ from prr.notify import Delivery, notify
 from prr.store import Store
 
 _REPO_FROM_URL = re.compile(r"^https://[^/]+/([^/]+/[^/]+)/pull/\d+")
+UPDATED = "updated after changes requested"
 
 
 @dataclass
 class Waiting:
     repo: str
     number: int
-    reason: str  # "review requested" | "assigned"
+    reason: str  # "review requested" | "assigned" | "updated after changes requested"
     title: str
     url: str
     gh_config: str = ""  # the gh config folder of the login that sees this PR ("" = the environment's)
+    head: str = ""
 
     @property
     def key(self) -> str:
         return f"{self.repo}#{self.number}"
+
+    @property
+    def seen_key(self) -> str:
+        return f"{self.key}@{self.head}" if self.head else self.key
 
 
 @dataclass
@@ -86,6 +92,23 @@ def _norm_author(login: str) -> str:
     return login.strip().casefold().removeprefix("app/").removesuffix("[bot]")
 
 
+def _eligible(it: dict, cfg: Config, me: str, ignored: set[str]) -> tuple[str, int, str, str] | None:
+    repo = (it.get("repository") or {}).get("nameWithOwner") or ""
+    if not repo:
+        m = _REPO_FROM_URL.match(str(it.get("url", "")))
+        repo = m.group(1) if m else ""
+    number = it.get("number")
+    author = str((it.get("author") or {}).get("login") or "")
+    if not repo or not isinstance(number, int) or it.get("isDraft") or author == me:
+        return None
+    if author and _norm_author(author) in ignored:
+        return None
+    if not _allowed(repo, cfg.watch_repos):
+        return None
+    title = re.sub(r"[\t\r\n]", " ", str(it.get("title", "")))
+    return repo, number, title, str(it.get("url", ""))
+
+
 def collect(gh: GitHub, cfg: Config, me: str) -> list[Waiting]:
     """Raises GhError if any search fails: an outage must never look like 'nothing is waiting'."""
     batches = [("review requested", gh.search("--review-requested=@me"))]
@@ -95,21 +118,24 @@ def collect(gh: GitHub, cfg: Config, me: str) -> list[Waiting]:
     out: dict[str, Waiting] = {}
     for reason, items in batches:
         for it in items:
-            repo = (it.get("repository") or {}).get("nameWithOwner") or ""
-            if not repo:
-                m = _REPO_FROM_URL.match(str(it.get("url", "")))
-                repo = m.group(1) if m else ""
-            number = it.get("number")
-            author = str((it.get("author") or {}).get("login") or "")
-            if not repo or not isinstance(number, int) or it.get("isDraft") or author == me:
+            info = _eligible(it, cfg, me, ignored)
+            if not info:
                 continue
-            if author and _norm_author(author) in ignored:
-                continue
-            if not _allowed(repo, cfg.watch_repos):
-                continue
-            title = re.sub(r"[\t\r\n]", " ", str(it.get("title", "")))
-            w = Waiting(repo, number, reason, title, str(it.get("url", "")), gh.config_dir)
+            repo, number, title, url = info
+            w = Waiting(repo, number, reason, title, url, gh.config_dir)
             out.setdefault(w.key, w)
+    for it in gh.search("--reviewed-by=@me", "--review=changes_requested"):
+        info = _eligible(it, cfg, me, ignored)
+        if not info:
+            continue
+        repo, number, title, url = info
+        key = f"{repo}#{number}"
+        if key in out:
+            continue
+        head = str(gh.pr_view(repo, number).get("headRefOid") or "")
+        reviewed = gh.changes_requested_commit(repo, number, me)
+        if reviewed and head and head != reviewed:
+            out[key] = Waiting(repo, number, UPDATED, title, url, gh.config_dir, head=head)
     return list(out.values())
 
 
@@ -138,7 +164,7 @@ def look(cfg: Config, store: Store, accounts: list[GitHub], log: Callable[[str],
         log(f"GitHub query failed: {e}")
         return None
     seen = store.seen_keys()
-    return Snapshot(logins, current, [w for w in current if w.key not in seen], store.get("baselined") is None)
+    return Snapshot(logins, current, [w for w in current if w.seen_key not in seen], store.get("baselined") is None)
 
 
 def check(
@@ -164,18 +190,19 @@ def check(
     current, new = snap.waiting, snap.new
     store.prune_inbox({w.key for w in current})
     # GitHub drops a PR from review-requested:@me when you review it and lists it again on a re-request
-    store.prune_seen({w.key for w in current})
+    store.prune_seen({w.seen_key for w in current})
     store.prune_auto_queue({w.key for w in current} - store.done_keys())
     if snap.first:
         for w in current:
-            store.add_seen(w.key)
+            store.add_seen(w.seen_key)
             store.add_inbox(w.key, w.reason, w.title, w.url)
         store.put("baselined", "1")
         log(f"baseline: {len(current)} PR(s) already waiting")
         ping("prr watch is running", f"{len(current)} PR(s) are waiting for you. You will be notified about new ones. List: prr inbox")
         return 0
     for w in new:
-        store.add_seen(w.key)
+        store.forget_done(w.key)
+        store.add_seen(w.seen_key)
         store.add_inbox(w.key, w.reason, w.title, w.url)
         if cfg.watch_mode == "auto":
             store.enqueue_auto(w.key)

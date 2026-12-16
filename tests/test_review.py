@@ -219,18 +219,19 @@ def test_post_submit_events_fallbacks_and_guards(env, remote, gh, capsys):
     # reset to open PR authored by bob for remaining verdict cases
     gh.prs[("acme/mono", 7)] = pr_data(remote["head"], remote["base"])
 
-    # only nit -> COMMENT
+    # only nit -> APPROVE with the nit inline
     nit = dict(FINDING_A, severity="nit", short_summary="style")
     rc, _, err = run_cli(capsys, ["acme/mono#7", "-q", "--light", "--post", "submit", "--yes"],
                          FakeRunner(outputs={"correctness": [nit]}), gh)
     assert rc == 0, err
-    assert gh.reviews[-1][2]["event"] == "COMMENT" and gh.reviews[-1][2]["body"] == "1 nit."
+    assert gh.reviews[-1][2]["event"] == "APPROVE" and gh.reviews[-1][2]["body"] == "1 nit."
+    assert [c["path"] for c in gh.reviews[-1][2]["comments"]] == ["packages/api/src/a.ts"]
 
-    # PLAUSIBLE important finding -> non-blocking question -> COMMENT
+    # PLAUSIBLE important finding -> non-blocking question -> APPROVE with the question inline
     rc, _, err = run_cli(capsys, ["acme/mono#7", "-q", "--light", "--post", "submit", "--yes"],
                          FakeRunner(outputs={"correctness": [FINDING_A]}, verdict="PLAUSIBLE"), gh)
     assert rc == 0, err
-    assert gh.reviews[-1][2]["event"] == "COMMENT" and gh.reviews[-1][2]["body"] == "1 question."
+    assert gh.reviews[-1][2]["event"] == "APPROVE" and gh.reviews[-1][2]["body"] == "1 question."
 
     # partial run with 0 verified findings -> COMMENT (never auto-APPROVE)
     rc, _, err = run_cli(capsys, ["acme/mono#7", "-q", "--light", "--post", "submit", "--yes"],
@@ -245,6 +246,12 @@ def test_post_submit_events_fallbacks_and_guards(env, remote, gh, capsys):
     assert rc == 0, err
     assert gh.reviews[-1][2]["event"] == "APPROVE" and gh.reviews[-1][2]["body"] == "No issues found."
     assert "comments" not in gh.reviews[-1][2]
+
+    # draft PR with zero findings -> downgrades APPROVE to COMMENT
+    gh.prs[("acme/mono", 7)] = pr_data(remote["head"], remote["base"], isDraft=True)
+    rc, _, err = run_cli(capsys, ["post", "acme/mono#7", "--submit", "--yes"], FakeRunner(outputs={}), gh)
+    assert rc == 0 and gh.reviews[-1][2]["event"] == "COMMENT"
+    gh.prs[("acme/mono", 7)] = pr_data(remote["head"], remote["base"])
 
     # closed PR with zero findings -> nothing submitted
     before = len(gh.reviews)

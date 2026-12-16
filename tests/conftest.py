@@ -120,7 +120,8 @@ def pr_data(head: str, base: str, **over) -> dict:
 @dataclass
 class FakeGitHub(GitHub):
     prs: dict = field(default_factory=dict)  # (repo, num) -> pr data
-    searches: dict = field(default_factory=lambda: {"review": [], "assigned": []})
+    searches: dict = field(default_factory=lambda: {"review": [], "assigned": [], "changes": []})
+    review_commits: dict = field(default_factory=dict)  # (repo, num) -> commit sha of latest CHANGES_REQUESTED
     logged_in: bool = True
     search_fails: bool = False
     fail_inline: bool = False
@@ -151,11 +152,16 @@ class FakeGitHub(GitHub):
     def clone_bare(self, repo, dest):  # pragma: no cover - PRR_REMOTE_BASE is used in tests
         raise AssertionError("tests clone through PRR_REMOTE_BASE")
 
-    def search(self, flag):
-        self.calls.append(("search", flag))
+    def search(self, *flags):
+        self.calls.append(("search", flags))
         if self.search_fails:
             raise GhError("HTTP 502")
-        return list(self.searches["review" if "review-requested" in flag else "assigned"])
+        if any("reviewed-by" in f for f in flags):
+            return list(self.searches.get("changes", []))
+        return list(self.searches["review" if any("review-requested" in f for f in flags) else "assigned"])
+
+    def changes_requested_commit(self, repo, number, login):
+        return self.review_commits.get((repo, number), "")
 
     def create_review(self, repo, number, payload):
         self.reviews.append((repo, number, payload))

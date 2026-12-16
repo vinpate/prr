@@ -98,7 +98,7 @@ def _submit_review(data: dict, meta: dict, gh: GitHub, yes: bool) -> int:
     except GhError:
         viewer = ""
     view = {**data, "change": {**ch, "author": live_author}}
-    event = post.review_event(view, pr_state=pr_state, viewer=viewer)
+    event = post.review_event(view, pr_state=pr_state, viewer=viewer, is_draft=bool(meta.get("isDraft")))
     if not event:
         app.log(f"{ch['label']} is {pr_state.lower()} with no findings; nothing to submit")
         return 0

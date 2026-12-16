@@ -477,3 +477,83 @@ def test_auto_post_submit_keeps_partial_reviews_private(env, remote, gh, capsys,
     rc, _, _ = run(capsys, ["watch"], gh, runner=FakeRunner(outputs={"correctness": []}, fail={"security"}))
     assert rc == 0
     assert gh.reviews == []
+
+
+def test_new_commits_after_changes_requested_are_re_reviewed(env, wgh, capsys, monkeypatch):
+    wgh.searches = {"review": [], "assigned": [], "changes": []}
+    run(capsys, ["watch"], wgh)  # baseline empty
+    calls: list[str] = []
+
+    def fake_review_pr(key, cfg, paths, gh, runner, store, **kw):
+        calls.append(key)
+
+        class Out:
+            class review:  # noqa: N801
+                status = "ok"
+            md = Path("/tmp/fake-report.md")
+        return Out()
+
+    monkeypatch.setattr("prr.app.review_pr", fake_review_pr)
+    monkeypatch.setenv("PRR_WATCH_MODE", "auto")
+    monkeypatch.setenv("PRR_WATCH_REPOS", "acme")
+
+    wgh.searches["changes"] = [item("acme/mono", 7, "fix"), item("acme/mono", 8, "wip", draft=True)]
+    wgh.prs[("acme/mono", 7)] = {"changedFiles": 2, "headRefOid": "b" * 40}
+    wgh.review_commits[("acme/mono", 7)] = "a" * 40
+    env["notify_log"].write_text("")
+    run(capsys, ["watch"], wgh)
+    assert calls == ["acme/mono#7"]
+    assert any(n.startswith("PR updated after changes requested: acme/mono#7|") for n in notes(env))
+
+    calls.clear()
+    run(capsys, ["watch"], wgh)
+    assert calls == []  # same head already seen
+
+    wgh.prs[("acme/mono", 7)]["headRefOid"] = "c" * 40
+    run(capsys, ["watch"], wgh)
+    assert calls == ["acme/mono#7"]  # newer commit triggers another review
+
+    wgh.review_commits[("acme/mono", 7)] = "c" * 40
+    rc, out, _ = run(capsys, ["watch", "--dry-run"], wgh)
+    assert rc == 0 and "waiting: 0" in out
+
+    wgh.review_commits[("acme/mono", 7)] = ""  # approved since
+    rc, out, _ = run(capsys, ["watch", "--dry-run"], wgh)
+    assert rc == 0 and "waiting: 0" in out
+
+
+def test_re_requested_done_pr_stays_queued_past_the_cap(env, wgh, capsys, monkeypatch):
+    wgh.searches = {"review": [], "assigned": [], "changes": []}
+    run(capsys, ["watch"], wgh)  # baseline empty
+    calls: list[str] = []
+
+    def fake_review_pr(key, cfg, paths, gh, runner, store, **kw):
+        calls.append(key)
+
+        class Out:
+            class review:  # noqa: N801
+                status = "ok"
+            md = Path("/tmp/fake-report.md")
+        return Out()
+
+    monkeypatch.setattr("prr.app.review_pr", fake_review_pr)
+    monkeypatch.setenv("PRR_WATCH_MODE", "auto")
+    monkeypatch.setenv("PRR_WATCH_REPOS", "acme")
+    monkeypatch.setenv("PRR_AUTO_MAX_PER_RUN", "1")
+
+    for n in (40, 41):
+        wgh.prs[("acme/mono", n)] = {"changedFiles": 2}
+    wgh.searches["review"] = [item("acme/mono", 40, "a"), item("acme/mono", 41, "b")]
+    run(capsys, ["watch"], wgh)
+    run(capsys, ["watch"], wgh)
+    assert set(calls) == {"acme/mono#40", "acme/mono#41"}
+
+    # both leave the review-requested list, then both are re-requested in the same check
+    wgh.searches["review"] = []
+    run(capsys, ["watch"], wgh)
+    calls.clear()
+    wgh.searches["review"] = [item("acme/mono", 40, "a"), item("acme/mono", 41, "b")]
+    run(capsys, ["watch"], wgh)
+    assert len(calls) == 1
+    run(capsys, ["watch"], wgh)
+    assert set(calls) == {"acme/mono#40", "acme/mono#41"}
