@@ -127,6 +127,7 @@ class FakeGitHub(GitHub):
     fail_inline: bool = False
     private_repos: set[str] = field(default_factory=set)
     reviews: list = field(default_factory=list)
+    pending: set = field(default_factory=set)  # (repo, num) where you hold an unsubmitted review
     comments: list = field(default_factory=list)
     calls: list = field(default_factory=list)
 
@@ -162,6 +163,9 @@ class FakeGitHub(GitHub):
 
     def open_review_commit(self, repo, number, login):
         return self.review_commits.get((repo, number), "")
+
+    def has_pending_review(self, repo, number):
+        return (repo, number) in self.pending
 
     def create_review(self, repo, number, payload):
         self.reviews.append((repo, number, payload))

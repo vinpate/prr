@@ -183,6 +183,13 @@ def test_post_pending_comment_and_guards(env, remote, gh, capsys):
     assert rc == 0 and "body-only" in err and "comments" not in gh.reviews[-1][2]
     assert "packages/api/src/a.ts:3" in gh.reviews[-1][2]["body"]
     gh.fail_inline = False
+    gh.pending.add(("acme/mono", 7))  # GitHub allows one unsubmitted review per person: say so instead of a 422
+    n = len(gh.reviews)
+    rc, _, err = run_cli(capsys, ["post", "acme/mono#7"], fr, gh)
+    assert rc == 1 and "already have a pending review" in err and len(gh.reviews) == n
+    rc, _, err = run_cli(capsys, ["post", "acme/mono#7", "--submit", "-y"], fr, gh)
+    assert rc == 1 and "already have a pending review" in err
+    gh.pending.clear()
     rc, _, err = run_cli(capsys, ["post", "acme/mono#7", "--comment"], fr, gh)
     assert rc == 1 and gh.comments == [] and "--yes" in err  # no terminal, no --yes: nothing posted
     rc, _, _ = run_cli(capsys, ["post", "acme/mono#7", "--comment", "--yes"], fr, gh)

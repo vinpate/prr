@@ -106,6 +106,11 @@ class GitHub:
                 last = str(r.get("commit_id") or "")
         return last
 
+    def has_pending_review(self, repo: str, number: int) -> bool:
+        """Whether you already have an unsubmitted review here: GitHub allows one per person per PR, and lists only yours."""
+        p = self._run("api", "--paginate", f"repos/{repo}/pulls/{number}/reviews", "-q", '.[] | select(.state=="PENDING") | .id')
+        return bool(p.stdout.strip())
+
     def create_review(self, repo: str, number: int, payload: dict) -> tuple[bool, str]:
         p = self._run("api", "-X", "POST", f"repos/{repo}/pulls/{number}/reviews", "--input", "-",
                       input_text=json.dumps(payload), check=False)

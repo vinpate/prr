@@ -162,6 +162,9 @@ def _post(data: dict, gh: GitHub, mode: str, yes: bool, blocking_event: str = "R
         Path(fh.name).unlink(missing_ok=True)
         app.log(f"posted a comment on {ch['url']}")
         return 0
+    if gh.has_pending_review(repo, num):  # GitHub would answer 422 to both a new draft and a submitted review
+        raise app.UserError(f"you already have a pending review on {ch['url']} (an earlier post): submit or delete it "
+                            "under Files changed > Review changes, then post again")
     if mode == "submit":
         return _submit_review(data, meta, gh, yes, blocking_event)
     inline, fallback = post.pending_payload(data)
