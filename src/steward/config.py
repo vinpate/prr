@@ -107,6 +107,16 @@ class Config:
     auto_post: str = ""  # "" | pending | submit | comment
     auto_submit_repos: list[str] = field(default_factory=list)  # owners or owner/repo allowed for auto_post = "submit"; empty = all private watch_repos
     blocking_verdict: str = "request_changes"  # GitHub event for blocking findings when submitting: request_changes | comment
+    # --- sentry incidents ---
+    sentry_org: str = ""  # Sentry organization slug; empty = the incident commander is off
+    sentry_projects: list[str] = field(default_factory=list)  # project slugs to watch; empty = all in the org
+    sentry_token_cmd: str = ""  # prints an org:read Sentry auth token, with no prompt (the watcher runs unattended)
+    incident_vault_id: str = ""  # Console vault holding the Sentry, Linear and GitHub (and Slack) MCP sign-ins
+    incident_model: str = "opus"
+    incident_slack: bool = False  # true = the agent also runs the incident's Slack thread
+    incident_budget_usd: float = 10.0  # hard cap per incident session, enforced by the platform
+    incident_update_minutes: int = 15
+    incident_max_per_run: int = 1
     # --- notifications ---
     notify_cmd: str = ""  # executable called as: CMD TITLE MESSAGE URL
 
@@ -163,10 +173,17 @@ class Config:
         for key in ("billing", "auto_billing"):
             if getattr(cfg, key) not in BILLINGS:
                 raise ValueError(f"{key} must be one of {', '.join(BILLINGS)}")
+        _check_sentry(cfg)
         for key in ("effort", "verifier_effort"):
             if getattr(cfg, key) not in EFFORTS:
                 raise ValueError(f"{key} must be empty or one of {', '.join(EFFORTS[1:])}")
         return cfg
+
+
+def _check_sentry(cfg: Config) -> None:
+    missing = [k for k in ("sentry_token_cmd", "incident_vault_id") if cfg.sentry_org and not getattr(cfg, k)]
+    if missing:
+        raise ValueError(f"sentry_org needs {' and '.join(missing)}")
 
 
 def _coerce(default: object, value: object, name: str) -> object:
@@ -232,6 +249,17 @@ EXAMPLE_TOML = """\
 # auto_post = ""                      # "" (local report only) | "pending" | "submit" (complete reviews on private repos only; others get pending) | "comment"
 # auto_submit_repos = []              # limit auto_post = "submit" to these owners or owner/repo (empty = any private repo in watch_repos)
 # blocking_verdict = "request_changes"   # or "comment": blocking findings never block a merge; a fixed PR is still re-reviewed and approved
+
+[sentry]
+# sentry_org = ""                     # Sentry organization slug; empty = no incident commander
+# sentry_projects = []                # project slugs; empty = every project in the org
+# sentry_token_cmd = ""               # prints an org:read token without prompting (the watcher runs unattended)
+# incident_vault_id = ""              # Console vault with the Sentry, Linear and GitHub (and Slack) MCP sign-ins
+# incident_model = "opus"
+# incident_slack = false              # true = also run the incident's Slack thread (connect Slack in the vault)
+# incident_budget_usd = 10.0          # hard cap per incident session
+# incident_update_minutes = 15        # check-in interval for open incidents
+# incident_max_per_run = 1
 
 [notify]
 # notify_cmd = "/Users/me/.local/bin/my-notify"  # called as: CMD TITLE MESSAGE URL

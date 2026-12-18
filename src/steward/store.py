@@ -17,12 +17,21 @@ CREATE TABLE IF NOT EXISTS inbox (key TEXT PRIMARY KEY, reason TEXT, title TEXT,
 CREATE TABLE IF NOT EXISTS done (key TEXT PRIMARY KEY, at TEXT);
 CREATE TABLE IF NOT EXISTS auto_queue (key TEXT PRIMARY KEY, queued_at TEXT);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS incidents (
+  issue TEXT PRIMARY KEY, short_id TEXT, title TEXT, sentry_url TEXT, session TEXT, ticket TEXT,
+  status TEXT, opened TEXT, checked TEXT, cost_usd REAL DEFAULT 0);
 """
+INCIDENT_FIELDS = ("issue", "short_id", "title", "sentry_url", "session", "ticket", "status", "opened", "checked", "cost_usd")
 MIGRATIONS = ["ALTER TABLE runs ADD COLUMN engine TEXT DEFAULT 'steward'", "ALTER TABLE runs ADD COLUMN billing TEXT DEFAULT 'plan'"]
 
 
 def utc(dt: datetime) -> str:
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_utc(s: str) -> datetime:
+    """Read back what utc() wrote."""
+    return datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 
 def now() -> str:
@@ -59,8 +68,10 @@ class Store:
         )
 
     def api_spend_since(self, start: str) -> float:
-        row = self.db.execute("SELECT COALESCE(SUM(cost_usd),0) FROM runs WHERE billing='api' AND generated >= ?",
-                              (start,)).fetchone()
+        """API-billed reviews plus incident sessions, each incident counted in the month it opened."""
+        row = self.db.execute("SELECT (SELECT COALESCE(SUM(cost_usd),0) FROM runs WHERE billing='api' AND generated >= ?)"
+                              " + (SELECT COALESCE(SUM(cost_usd),0) FROM incidents WHERE opened >= ?)",
+                              (start, start)).fetchone()
         return float(row[0])
 
     def stats(self, days: int) -> dict:
@@ -139,6 +150,33 @@ class Store:
         self.db.execute("DELETE FROM seen")
         self.db.execute("DELETE FROM auto_queue")
         self.db.execute("DELETE FROM meta WHERE key='baselined'")
+
+    # --- sentry incidents ---
+    def add_incident(self, row: dict) -> None:
+        """A new incident: `row` has every column of INCIDENT_FIELDS."""
+        self.db.execute(f"INSERT INTO incidents ({', '.join(INCIDENT_FIELDS)}) VALUES ({', '.join('?' * len(INCIDENT_FIELDS))})",  # noqa: S608 - fixed columns
+                        tuple(row[k] for k in INCIDENT_FIELDS))
+
+    def incident(self, key: str) -> dict | None:
+        """By Sentry issue ID or short ID."""
+        return next((r for r in self.incidents() if key in (r["issue"], r["short_id"])), None)
+
+    def update_incident(self, issue: str, **fields: object) -> None:
+        """Set the given columns; a None value (an unknown cost, say) leaves that column as it was."""
+        sets = {k: v for k, v in fields.items() if v is not None}
+        if not sets:
+            return
+        unknown = set(sets) - set(INCIDENT_FIELDS)
+        if unknown:
+            raise ValueError(f"unknown incident fields: {sorted(unknown)}")
+        self.db.execute(f"UPDATE incidents SET {', '.join(f'{k}=?' for k in sets)} WHERE issue=?",  # noqa: S608 - names checked above
+                        (*sets.values(), issue))
+
+    def incidents(self, status: str = "") -> list[dict]:
+        sql = f"SELECT {', '.join(INCIDENT_FIELDS)} FROM incidents"  # noqa: S608 - fixed column list
+        rows = self.db.execute(sql + (" WHERE status=?" if status else "") + " ORDER BY opened DESC",
+                               (status,) if status else ()).fetchall()
+        return [dict(zip(INCIDENT_FIELDS, r, strict=True)) for r in rows]
 
     def get(self, key: str) -> str | None:
         row = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()

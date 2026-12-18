@@ -177,5 +177,23 @@ def run(cfg: Config, paths: Paths, gh: GitHub, smoke_test: bool, runner: Runner 
                 print("SMOKE: one tiny real Claude call (a few cents of usage at most)...")
                 ok, detail = smoke(runner or SdkRunner(), cfg.model)
             (c.passed if ok else c.failed)(f"smoke test: {detail}")
+    if cfg.sentry_org:
+        check_sentry(cfg, c)
     print(f"\n{c.ok} ok, {c.warn} warnings, {c.fail} failures")
     return 0 if c.fail == 0 else 1
+
+
+def check_sentry(cfg: Config, c: Checks) -> None:
+    """The token reads without a prompt and may list the org's issues: what the watcher needs."""
+    from datetime import UTC, datetime, timedelta
+
+    from steward.sentry import Sentry, SentryError
+    from steward.store import utc
+
+    try:
+        token = billing_mod.run_secret_cmd(cfg.sentry_token_cmd, "sentry_token_cmd")
+        n = len(Sentry(token, cfg.sentry_org).new_issues(cfg.sentry_projects, utc(datetime.now(UTC) - timedelta(days=1))))
+    except (billing_mod.BillingError, SentryError) as e:
+        c.failed(f"sentry: {e} (the token needs event:read on {cfg.sentry_org})")
+        return
+    c.passed(f"sentry: {cfg.sentry_org} readable; {n} fatal/error issue(s) first seen in the last day")

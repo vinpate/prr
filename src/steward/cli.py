@@ -10,17 +10,19 @@ import os
 import shutil
 import sys
 import tempfile
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from steward import __version__, app, doctor, launchd, post, report, watch
+from steward import __version__, app, doctor, incident, launchd, post, report, watch
 from steward import billing as billing_mod
 from steward.config import BILLINGS, ENGINES, EXAMPLE_TOML, Config, Paths
 from steward.github import GhError, GitHub
 from steward.gitops import GitError
 from steward.runner import Runner
+from steward.sentry import Sentry, SentryError
 from steward.store import Store, now
 
-COMMANDS = {"pr", "PR", "review", "branch", "post", "show", "inbox", "watch", "stats", "doctor", "config", "managed", "version", "-h", "--help"}
+COMMANDS = {"pr", "PR", "review", "branch", "post", "show", "inbox", "watch", "stats", "doctor", "config", "managed", "sentry", "version", "-h", "--help"}
 
 
 def _review_opts(p: argparse.ArgumentParser) -> None:
@@ -78,6 +80,9 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("--init", action="store_true", help="write a commented config.toml if there is none")
     m = sub.add_parser("managed", help="managed engine upkeep")
     m.add_argument("action", choices=["cleanup"], help="archive the cloud agents steward created")
+    se = sub.add_parser("sentry", help="incident commander: open, list or close incidents for Sentry issues")
+    se.add_argument("issue", nargs="?", help="Sentry issue ID or short ID (PROJECT-1A3); none = list incidents")
+    se.add_argument("--close", action="store_true", help="post a closing update and end the incident's session")
     sub.add_parser("version")
     return ap
 
@@ -281,6 +286,8 @@ def _dispatch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, s
         return doctor.run(cfg, paths, gh, args.smoke, runner, engine=args.engine)
     if args.cmd == "managed":
         return _managed_cleanup(cfg, store)
+    if args.cmd == "sentry":
+        return _sentry(args, cfg, store)
     raise app.UserError(f"unknown command {args.cmd}")
 
 
@@ -380,7 +387,79 @@ def _watch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, stor
     with watch.single_instance(paths.state / "watch.lock") as got:
         if not got:
             return 0
-        return watch.check(cfg, store, accounts, wlog, review=auto_review)
+        rc = watch.check(cfg, store, accounts, wlog, review=auto_review)
+        if cfg.sentry_org:
+            rc = max(rc, _sentry_watch(cfg, store, wlog))
+        return rc
+
+
+def _incident_deps(cfg: Config, store: Store, log, ping) -> tuple[incident.Deps, incident.Policy]:
+    """Read both secrets once and build the collaborators the incident logic is handed. Raises UserError."""
+    if not cfg.sentry_org:
+        raise app.UserError("set sentry_org, sentry_token_cmd and incident_vault_id in ~/.config/steward/config.toml")
+    try:
+        key = billing_mod.api_key(cfg)
+        token = billing_mod.run_secret_cmd(cfg.sentry_token_cmd, "sentry_token_cmd")
+    except billing_mod.BillingError as e:
+        raise app.UserError(str(e)) from e
+    if not key:
+        raise app.UserError("incidents need a Console API key: set api_key_cmd or STEWARD_ANTHROPIC_API_KEY")
+    from steward.managed import MODEL_IDS
+
+    settings = incident.AgentSettings(model=MODEL_IDS.get(cfg.incident_model, cfg.incident_model),
+                                      servers=incident.servers(cfg.incident_slack), vault_id=cfg.incident_vault_id)
+    deps = incident.Deps(sentry=Sentry(token, cfg.sentry_org), agent=incident.ManagedIncidents(key, store, settings),
+                         store=store, ping=ping, log=log)
+    left = cfg.api_monthly_cap_usd - billing_mod.month_to_date(store) if cfg.api_monthly_cap_usd > 0 else float("inf")
+    policy = incident.Policy(projects=cfg.sentry_projects, budget_usd=cfg.incident_budget_usd,
+                             update_every=timedelta(minutes=cfg.incident_update_minutes),
+                             max_per_run=cfg.incident_max_per_run, monthly_left_usd=left)
+    return deps, policy
+
+
+def _sentry_watch(cfg: Config, store: Store, log) -> int:
+    def ping(title: str, msg: str, url: str) -> None:
+        d = watch.notify(title, msg, url, cfg.notify_cmd)
+        if d.error:
+            log(f"notification via {d.backend}: {d.error}")
+
+    try:
+        deps, policy = _incident_deps(cfg, store, log, ping)
+    except app.UserError as e:
+        if store.once_per_day("sentry-setup"):
+            log(f"sentry: {e}")
+        return 1
+    return incident.run_watch(deps, policy, datetime.now(UTC))
+
+
+def _print_incidents(store: Store) -> int:
+    rows = store.incidents()
+    for r in rows:
+        print(f"{r['status']:7} {r['short_id']:20} ${r['cost_usd'] or 0:6.2f}  {r['ticket'] or r['sentry_url']}")
+    if not rows:
+        print("no incidents")
+    return 0
+
+
+def _sentry(args: argparse.Namespace, cfg: Config, store: Store) -> int:
+    if not args.issue:
+        return _print_incidents(store)
+    deps, policy = _incident_deps(cfg, store, app.log, lambda t, m, u: print(f"{t}: {m}\n{u}"))
+    known = store.incident(args.issue)
+    at = datetime.now(UTC)
+    if args.close:
+        if not known or known["status"] == incident.Status.CLOSED:
+            raise app.UserError(f"{args.issue} has no open incident")
+        incident.close_incident(known, deps, at, "closed by hand")
+        return 0
+    if known:  # one incident per issue, closed ones included: their cost stays on the month
+        print(f"{known['short_id']} already has an incident ({known['status']}): {known['ticket'] or known['sentry_url']}")
+        return 0
+    try:
+        issue = deps.sentry.issue(args.issue)
+    except SentryError as e:
+        raise app.UserError(str(e)) from e
+    return 0 if incident.open_incident(issue, deps, policy, at) else 1
 
 
 def _watch_preview(cfg: Config, store: Store, accounts: list[GitHub], log) -> int:
