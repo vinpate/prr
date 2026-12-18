@@ -156,7 +156,7 @@ def test_post_pending_comment_and_guards(env, remote, gh, capsys):
     assert rc == 0, err
     repo, num, payload = gh.reviews[-1]
     assert (repo, num) == ("acme/mono", 7) and "event" not in payload  # PENDING
-    assert payload["commit_id"] == remote["head"]
+    assert payload["commit_id"] == remote["head"] and "body" not in payload  # submitting it shows no tool note
     assert [c["path"] for c in payload["comments"]] == ["packages/api/src/a.ts"]  # pre-existing is not anchored
     c = payload["comments"][0]
     assert c["line"] == 3 and c["side"] == "RIGHT" and "@someone" not in c["body"] and "@​someone" in c["body"]
@@ -172,7 +172,10 @@ def test_post_pending_comment_and_guards(env, remote, gh, capsys):
     rc, _, err = run_cli(capsys, ["post", "acme/mono#7", "--comment"], fr, gh)
     assert rc == 1 and gh.comments == [] and "--yes" in err  # no terminal, no --yes: nothing posted
     rc, _, _ = run_cli(capsys, ["post", "acme/mono#7", "--comment", "--yes"], fr, gh)
-    assert rc == 0 and "Draft review generated locally" in gh.comments[-1][2] and "change: " not in gh.comments[-1][2]
+    posted = gh.comments[-1][2]
+    assert rc == 0 and posted.startswith("1 blocking issue") and "packages/api/src/a.ts:3" in posted
+    # it reads as your own review: no tool, model, reviewer or verifier details
+    assert not any(w in posted.lower() for w in ("prr", "generated", "verifier", "reviewer", "model", "change: "))
     gh.prs[("acme/mono", 7)] = pr_data("1" * 40, remote["base"])
     rc, _, err = run_cli(capsys, ["post", "acme/mono#7"], fr, gh)
     assert rc == 1 and "new commits" in err

@@ -1,11 +1,12 @@
-"""Turn a saved review (JSON) into a PENDING/submitted GitHub review or a single PR comment."""
+"""Turn a saved review (JSON) into a PENDING/submitted GitHub review or a single PR comment.
+
+Everything posted reads as your own review: the findings, with no note on how they were found.
+"""
 
 from __future__ import annotations
 
 from prr.findings import Finding, comment_body
-from prr.report import body_of, safe_md, to_markdown
-
-INTRO = "Draft review generated locally (prr). Unverified by a person: read each comment before you submit."
+from prr.report import safe_md
 
 
 def _count_phrase(count: int, singular: str, plural: str) -> str:
@@ -85,9 +86,8 @@ def pending_payload(data: dict) -> tuple[dict, dict]:
         for f in anchored
         if f.file in files
     ]
-    inline = {"commit_id": head, "body": INTRO, "comments": comments}
-    listing = "\n".join(f"- `{f.file}:{f.line}` {safe_md(f.label)}: {safe_md(f.short_summary)}" for f in fs)
-    fallback = {"commit_id": head, "body": INTRO + ("\n\n" + listing if listing else "")}
+    inline = {"commit_id": head, "comments": comments}
+    fallback = {"commit_id": head, "body": _finding_bullets(fs)}
     return inline, fallback
 
 
@@ -114,4 +114,6 @@ def submitted_payload(data: dict, event: str) -> tuple[dict, dict]:
 
 
 def comment_markdown(data: dict) -> str:
-    return f"_{INTRO}_\n\n{body_of(to_markdown(data))}"
+    """The same text a submitted review carries: the summary, then every finding."""
+    fs = [Finding.from_dict(f) for f in data["findings"]]
+    return summary_line(data) + ("\n\n" + _finding_bullets(fs) if fs else "")
