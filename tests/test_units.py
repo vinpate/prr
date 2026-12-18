@@ -298,10 +298,17 @@ def test_open_review_commit_tracks_latest_unresolved_review(monkeypatch):
         {"user": {"login": "me"}, "state": "COMMENTED", "commit_id": "c3"},
         {"user": {"login": "me"}, "state": "PENDING", "commit_id": "c4"},
     ])
-    assert GitHub().open_review_commit("acme/mono", 7, "me") == "c3"
+    assert GitHub().open_review_commit("acme/mono", 7, ["me"]) == "c3"
+
+    # a review prr submitted as the GitHub App counts as yours
+    payloads.append([
+        {"user": {"login": "me"}, "state": "APPROVED", "commit_id": "c1"},
+        {"user": {"login": "prr-bot[bot]"}, "state": "COMMENTED", "commit_id": "c2"},
+    ])
+    assert GitHub().open_review_commit("acme/mono", 7, ["me", "prr-bot[bot]"]) == "c2"
 
     payloads.append([
         {"user": {"login": "me"}, "state": "CHANGES_REQUESTED", "commit_id": "c1"},
         {"user": {"login": "me"}, "state": "APPROVED", "commit_id": "c2"},
     ])
-    assert GitHub().open_review_commit("acme/mono", 7, "me") == ""
+    assert GitHub().open_review_commit("acme/mono", 7, ["me"]) == ""

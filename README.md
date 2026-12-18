@@ -137,6 +137,7 @@ Plan billing is for personal use. For teams or servers, use a Console API key: `
 - `area_roots`: the folders whose subfolders are packages in your monorepo
 - `watch_repos`
 - `blocking_verdict`: `"request_changes"` (default) or `"comment"` to submit blocking findings without blocking the merge box
+- `github_app`, `github_app_key_cmd`, `github_app_repos`: submit reviews and comments as a GitHub App (`<slug>[bot]`) instead of your own login. Make the app with only Pull requests: write, install it on the repos, and give `github_app_key_cmd` a command that prints its private key; prr reads the key on each post and never stores it. Each post gets a one-hour installation token limited to that repo. Pending drafts stay on your login, because only a review's author can see or submit it. The watcher still finds PRs with your login and follows up on reviews either of you left.
 - `notify_cmd`: your own script, called with title, message and URL. Use it to forward to Slack, ntfy or a phone push.
 - `min_confidence`: the verifier threshold, 80 by default
 

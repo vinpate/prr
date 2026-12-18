@@ -327,3 +327,43 @@ def test_excluded_files_are_listed_as_not_reviewed(env, remote, gh, capsys):
     data = json.loads(report_path(out).with_suffix(".json").read_text())
     assert {"file": "pnpm-lock.yaml", "reason": "excluded as lockfile, generated, vendored or built"} in data["change"]["skipped"]
     assert '"pnpm-lock.yaml"' in report_path(out).read_text()
+
+
+def test_github_app_submits_but_pending_drafts_stay_yours(env, remote, gh, capsys, monkeypatch, tmp_path):
+    import jwt
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = tmp_path / "app.pem"
+    pem.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                      serialization.NoEncryption()))
+    monkeypatch.setenv("PRR_GITHUB_APP", "prr-bot")
+    monkeypatch.setenv("PRR_GITHUB_APP_KEY_CMD", f"cat {pem}")
+    fr = FakeRunner(outputs={"correctness": [FINDING_A]})
+
+    rc, _, err = run_cli(capsys, ["acme/mono#7", "-q", "--light", "--post", "submit", "--yes"], fr, gh)
+    assert rc == 0, err
+    assert gh.posted_as[-1] == "ghs-acme/mono" and "as prr-bot[bot]" in err
+    claims = jwt.decode(gh.app_jwts[-1], key.public_key(), algorithms=["RS256"])
+    assert claims["iss"] == "4242" and claims["exp"] - claims["iat"] <= 600  # GitHub rejects longer JWTs
+
+    rc, _, err = run_cli(capsys, ["post", "acme/mono#7", "--comment", "--yes"], fr, gh)
+    assert rc == 0 and gh.posted_as[-1] == "ghs-acme/mono"
+
+    # a pending draft is visible only to its author, so it stays on your login and never reads the key
+    n_jwts = len(gh.app_jwts)
+    rc, _, err = run_cli(capsys, ["post", "acme/mono#7"], fr, gh)
+    assert rc == 0 and gh.posted_as[-1] == "" and len(gh.app_jwts) == n_jwts
+
+    # outside github_app_repos the review is yours
+    monkeypatch.setenv("PRR_GITHUB_APP_REPOS", "other-org")
+    rc, _, err = run_cli(capsys, ["post", "acme/mono#7", "--submit", "--yes"], fr, gh)
+    assert rc == 0 and gh.posted_as[-1] == "" and len(gh.app_jwts) == n_jwts
+    monkeypatch.delenv("PRR_GITHUB_APP_REPOS")
+
+    # a key command that fails posts nothing rather than falling back to your login
+    monkeypatch.setenv("PRR_GITHUB_APP_KEY_CMD", "false")
+    before = len(gh.reviews)
+    rc, _, err = run_cli(capsys, ["post", "acme/mono#7", "--submit", "--yes"], fr, gh)
+    assert rc == 1 and len(gh.reviews) == before and "github_app_key_cmd" in err

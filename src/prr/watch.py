@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from prr import ghapp
 from prr.config import Config
 from prr.github import GhError, GitHub
 from prr.notify import Delivery, notify
@@ -69,7 +70,7 @@ def single_instance(lock_path: Path):
         fh.close()
 
 
-def _allowed(repo: str, allow: list[str]) -> bool:
+def allowed(repo: str, allow: list[str]) -> bool:
     allowed = {a.strip().casefold() for a in allow if a.strip()}
     if not allowed:
         return True
@@ -83,7 +84,7 @@ def effective_auto_post(cfg: Config, repo: str, visibility: str, *, review_statu
         return cfg.auto_post
     if review_status == "partial" or unverified:
         return "pending"
-    if visibility == "private" and _allowed(repo, cfg.auto_submit_repos):
+    if visibility == "private" and allowed(repo, cfg.auto_submit_repos):
         return "submit"
     return "pending"
 
@@ -103,7 +104,7 @@ def _eligible(it: dict, cfg: Config, me: str, ignored: set[str]) -> tuple[str, i
         return None
     if author and _norm_author(author) in ignored:
         return None
-    if not _allowed(repo, cfg.watch_repos):
+    if not allowed(repo, cfg.watch_repos):
         return None
     title = re.sub(r"[\t\r\n]", " ", str(it.get("title", "")))
     return repo, number, title, str(it.get("url", ""))
@@ -124,7 +125,11 @@ def collect(gh: GitHub, cfg: Config, me: str) -> list[Waiting]:
             repo, number, title, url = info
             w = Waiting(repo, number, reason, title, url, gh.config_dir)
             out.setdefault(w.key, w)
-    for it in gh.search("--reviewed-by=@me"):
+    reviewers, reviewed_by = [me], [gh.search("--reviewed-by=@me")]
+    if cfg.github_app:  # reviews prr submitted as the app are yours to follow up too
+        reviewers.append(ghapp.bot_login(cfg.github_app))
+        reviewed_by.append(gh.search(f"--reviewed-by={ghapp.search_login(cfg.github_app)}"))
+    for it in (it for batch in reviewed_by for it in batch):
         info = _eligible(it, cfg, me, ignored)
         if not info:
             continue
@@ -133,7 +138,7 @@ def collect(gh: GitHub, cfg: Config, me: str) -> list[Waiting]:
         if key in out:
             continue
         head = str(gh.pr_view(repo, number).get("headRefOid") or "")
-        reviewed = gh.open_review_commit(repo, number, me)
+        reviewed = gh.open_review_commit(repo, number, reviewers)
         if reviewed and head and head != reviewed:
             out[key] = Waiting(repo, number, UPDATED, title, url, gh.config_dir, head=head)
     return list(out.values())

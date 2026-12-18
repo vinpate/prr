@@ -568,6 +568,7 @@ dependencies = [
     { name = "anthropic" },
     { name = "claude-agent-sdk" },
     { name = "pydantic" },
+    { name = "pyjwt", extra = ["crypto"] },
 ]
 
 [package.dev-dependencies]
@@ -583,6 +584,7 @@ requires-dist = [
     { name = "anthropic", specifier = ">=2.20" },
     { name = "claude-agent-sdk", specifier = ">=0.2.190" },
     { name = "pydantic", specifier = ">=2.6" },
+    { name = "pyjwt", extras = ["crypto"], specifier = ">=2.8" },
 ]
 
 [package.metadata.requires-dev]

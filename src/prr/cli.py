@@ -10,9 +10,12 @@ import os
 import shutil
 import sys
 import tempfile
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
-from prr import __version__, app, doctor, launchd, post, report, watch
+from prr import __version__, app, doctor, ghapp, launchd, post, report, watch
 from prr import billing as billing_mod
 from prr.config import BILLINGS, ENGINES, EXAMPLE_TOML, Config, Paths
 from prr.github import GhError, GitHub
@@ -88,7 +91,7 @@ def _confirm(question: str) -> bool:
     return sys.stdin.readline().strip().lower() in ("y", "yes")
 
 
-def _submit_review(data: dict, meta: dict, gh: GitHub, yes: bool, blocking_event: str = "REQUEST_CHANGES") -> int:
+def _submit_review(data: dict, meta: dict, gh: GitHub, poster: Poster, opts: PostOptions) -> int:
     ch = data["change"]
     repo, num = ch["repo"], int(ch["number"])
     pr_state = str(meta.get("state") or "OPEN")
@@ -99,34 +102,78 @@ def _submit_review(data: dict, meta: dict, gh: GitHub, yes: bool, blocking_event
         viewer = ""
     view = {**data, "change": {**ch, "author": live_author}}
     event = post.review_event(
-        view, pr_state=pr_state, viewer=viewer, is_draft=bool(meta.get("isDraft")), blocking_event=blocking_event
+        view, pr_state=pr_state, viewer=viewer, is_draft=bool(meta.get("isDraft")), blocking_event=opts.blocking_event
     )
     if not event:
         app.log(f"{ch['label']} is {pr_state.lower()} with no findings; nothing to submit")
         return 0
-    if not yes and not _confirm(f"Submit a {event} review on {ch['url']} under your GitHub account?"):
+    if not opts.yes and not _confirm(f"Submit a {event} review on {ch['url']} as {poster.name}?"):
         app.log("not submitted (use --yes when there is no terminal)")
         return 1 if not sys.stdin.isatty() else 0
     inline, fallback = post.submitted_payload(data, event)
-    ok, err = gh.create_review(repo, num, inline)
+    ok, err = poster.gh.create_review(repo, num, inline)
     if not ok and "own pull request" in err.lower() and event != "COMMENT":
         event = "COMMENT"
         inline, fallback = post.submitted_payload(data, event)
-        ok, err = gh.create_review(repo, num, inline)
+        ok, err = poster.gh.create_review(repo, num, inline)
     if ok:
         n_comments = len(inline.get("comments", []))
-        app.log(f"submitted {event} review with {n_comments} inline comment(s) on {ch['url']}")
+        app.log(f"submitted {event} review with {n_comments} inline comment(s) on {ch['url']} as {poster.name}")
         return 0
     if "comments" in inline:
         app.log(f"inline comments were rejected ({err[:160]}); submitting a body-only {event} review instead")
-        ok, err = gh.create_review(repo, num, fallback)
+        ok, err = poster.gh.create_review(repo, num, fallback)
         if ok:
-            app.log(f"submitted body-only {event} review on {ch['url']}")
+            app.log(f"submitted body-only {event} review on {ch['url']} as {poster.name}")
             return 0
     raise app.UserError(f"could not submit {event} review: {err[:300]}")
 
 
-def _post(data: dict, gh: GitHub, mode: str, yes: bool, blocking_event: str = "REQUEST_CHANGES") -> int:
+@dataclass
+class Poster:
+    gh: GitHub
+    name: str  # who the PR will show, for the prompt and the log
+
+
+# repo -> the client that submits reviews and comments there; called only when one is about to be posted
+PosterFor = Callable[[str], Poster]
+
+
+def _own_login(gh: GitHub) -> PosterFor:
+    return lambda repo: Poster(gh, "your GitHub account")
+
+
+def _poster_for(cfg: Config, gh: GitHub) -> PosterFor:
+    """The GitHub App for repos in github_app_repos (its key is read per post), else your own gh login."""
+    if not cfg.github_app:
+        return _own_login(gh)
+
+    def pick(repo: str) -> Poster:
+        if not watch.allowed(repo, cfg.github_app_repos):
+            return Poster(gh, "your GitHub account")
+        try:
+            key = billing_mod.run_secret_cmd(cfg.github_app_key_cmd, "github_app_key_cmd")
+        except billing_mod.BillingError as e:
+            raise app.UserError(str(e)) from e
+        bot = ghapp.installation_client(gh, cfg.github_app, repo, key, int(time.time()))
+        return Poster(bot, ghapp.bot_login(cfg.github_app))
+
+    return pick
+
+
+@dataclass
+class PostOptions:
+    mode: str  # pending | submit | comment
+    poster_for: PosterFor  # who submits reviews and comments; `gh` still reads the PR as you
+    yes: bool = False
+    blocking_event: str = "REQUEST_CHANGES"
+
+
+def _post_options(cfg: Config, gh: GitHub, mode: str, *, yes: bool) -> PostOptions:
+    return PostOptions(mode, _poster_for(cfg, gh), yes, cfg.blocking_event)
+
+
+def _post(data: dict, gh: GitHub, opts: PostOptions) -> int:
     ch = data["change"]
     if ch["mode"] != "pr":
         raise app.UserError("only pull request reviews can be posted")
@@ -138,18 +185,19 @@ def _post(data: dict, gh: GitHub, mode: str, yes: bool, blocking_event: str = "R
     if current != ch["head"]:
         raise app.UserError(f"{ch['label']} has new commits since that review "
                             f"(reviewed {ch['head'][:7]}, now {str(current)[:7]}); run the review again")
-    if mode == "comment":
-        if not yes and not _confirm(f"Post this review as a comment on {ch['url']} under your GitHub account?"):
+    if opts.mode == "comment":
+        poster = opts.poster_for(repo)
+        if not opts.yes and not _confirm(f"Post this review as a comment on {ch['url']} as {poster.name}?"):
             app.log("not posted (use --yes when there is no terminal)")
             return 1 if not sys.stdin.isatty() else 0
         with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as fh:
             fh.write(post.comment_markdown(data))
-        gh.comment(repo, num, Path(fh.name))
+        poster.gh.comment(repo, num, Path(fh.name))
         Path(fh.name).unlink(missing_ok=True)
-        app.log(f"posted a comment on {ch['url']}")
+        app.log(f"posted a comment on {ch['url']} as {poster.name}")
         return 0
-    if mode == "submit":
-        return _submit_review(data, meta, gh, yes, blocking_event)
+    if opts.mode == "submit":
+        return _submit_review(data, meta, gh, opts.poster_for(repo), opts)
     inline, fallback = post.pending_payload(data)
     if not inline["comments"]:
         app.log("no anchorable findings; nothing to post")
@@ -230,12 +278,12 @@ def _dispatch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, s
             app.log("the review failed (usage limit or spend cap reached? run: prr doctor). Details in the report.")
             rc = 1
         elif args.cmd == "review" and args.post:
-            rc = _post(out.data, gh, args.post, args.yes, cfg.blocking_event)
+            rc = _post(out.data, gh, _post_options(cfg, gh, args.post, yes=args.yes))
         print(f"REPORT: {out.md}")
         return rc
     if args.cmd == "post":
         mode = "comment" if args.comment else ("submit" if args.submit else "pending")
-        return _post(_load_saved(paths, gh, args.target, args.repo), gh, mode, args.yes, cfg.blocking_event)
+        return _post(_load_saved(paths, gh, args.target, args.repo), gh, _post_options(cfg, gh, mode, yes=args.yes))
     if args.cmd == "show":
         data = _load_saved(paths, gh, args.target, args.repo)
         print(json.dumps(data, indent=1) if args.json else report.to_markdown(data))
@@ -357,7 +405,7 @@ def _watch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, stor
                         wlog(f"auto: {w.key} review is partial (a stage or the verifier failed); posting pending review instead")
                     elif visibility != "unknown":
                         wlog(f"auto: {w.repo} is {visibility} or outside auto_submit_repos; posting pending review instead")
-                _post(out.data, pr_gh, mode, yes=True, blocking_event=cfg.blocking_event)
+                _post(out.data, pr_gh, _post_options(cfg, pr_gh, mode, yes=True))
             except (app.UserError, GhError) as e:
                 wlog(f"auto: could not post {w.key}: {e}")
         return ok, str(out.md)

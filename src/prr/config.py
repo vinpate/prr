@@ -107,6 +107,10 @@ class Config:
     auto_post: str = ""  # "" | pending | submit | comment
     auto_submit_repos: list[str] = field(default_factory=list)  # owners or owner/repo allowed for auto_post = "submit"; empty = all private watch_repos
     blocking_verdict: str = "request_changes"  # GitHub event for blocking findings when submitting: request_changes | comment
+    # --- posting identity ---
+    github_app: str = ""  # slug of a GitHub App that submits reviews and comments as <slug>[bot]; "" = your gh login
+    github_app_key_cmd: str = ""  # prints the app's private key (PEM)
+    github_app_repos: list[str] = field(default_factory=list)  # owners or owner/repo the app posts on; empty = all
     # --- notifications ---
     notify_cmd: str = ""  # executable called as: CMD TITLE MESSAGE URL
 
@@ -153,6 +157,8 @@ class Config:
         if cfg.watch_mode == "auto" and not cfg.watch_repos:
             # auto mode reviews untrusted PRs with nobody watching: only in repos you name
             raise ValueError("watch_mode = 'auto' needs watch_repos: the owners or owner/repo it may review")
+        if cfg.github_app and not cfg.github_app_key_cmd:
+            raise ValueError("github_app needs github_app_key_cmd: a command that prints the app's private key")
         if cfg.auto_post not in POST_MODES:
             raise ValueError("auto_post must be empty, 'pending', 'submit' or 'comment'")
         if cfg.blocking_verdict not in BLOCKING_VERDICTS:
@@ -231,6 +237,9 @@ EXAMPLE_TOML = """\
 # auto_max_files = 60
 # auto_post = ""                      # "" (local report only) | "pending" | "submit" (complete reviews on private repos only; others get pending) | "comment"
 # auto_submit_repos = []              # limit auto_post = "submit" to these owners or owner/repo (empty = any private repo in watch_repos)
+# github_app = ""                     # a GitHub App's slug: submitted reviews and comments come from <slug>[bot]
+# github_app_key_cmd = ""             # prints the app's private key, run without a shell or terminal
+# github_app_repos = []               # owners or owner/repo the app posts on (empty = all); pending drafts stay yours
 # blocking_verdict = "request_changes"   # or "comment": blocking findings never block a merge; a fixed PR is still re-reviewed and approved
 
 [notify]

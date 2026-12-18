@@ -129,6 +129,8 @@ class FakeGitHub(GitHub):
     reviews: list = field(default_factory=list)
     comments: list = field(default_factory=list)
     calls: list = field(default_factory=list)
+    posted_as: list = field(default_factory=list)  # the token of each review or comment; "" = the gh login
+    app_jwts: list = field(default_factory=list)
 
     def auth_ok(self) -> bool:
         return self.logged_in
@@ -160,16 +162,25 @@ class FakeGitHub(GitHub):
             return list(self.searches.get("changes", []))
         return list(self.searches["review" if any("review-requested" in f for f in flags) else "assigned"])
 
-    def open_review_commit(self, repo, number, login):
+    def open_review_commit(self, repo, number, logins):
         return self.review_commits.get((repo, number), "")
+
+    def app_id(self, slug):
+        return 4242
+
+    def installation_token(self, repo, app_jwt):
+        self.app_jwts.append(app_jwt)
+        return f"ghs-{repo}"
 
     def create_review(self, repo, number, payload):
         self.reviews.append((repo, number, payload))
+        self.posted_as.append(self.token)
         if self.fail_inline and "comments" in payload:
             return False, "Unprocessable Entity: line could not be resolved"
         return True, ""
 
     def comment(self, repo, number, body_file):
+        self.posted_as.append(self.token)
         self.comments.append((repo, number, Path(body_file).read_text()))
 
 

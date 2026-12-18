@@ -6,7 +6,7 @@ import json
 import os
 import re
 import subprocess
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from prr.gitops import valid_repo
@@ -45,13 +45,21 @@ def parse_target(target: str, default_repo: str | None) -> tuple[str, int]:
 class GitHub:
     gh: str = "gh"
     config_dir: str = ""  # GH_CONFIG_DIR of this login; "" = whatever the environment selects
+    token: str = field(default="", repr=False)  # a GitHub App installation token; wins over the gh login
 
     def for_config(self, config_dir: str) -> GitHub:
         """The same client signed in through another gh config folder (another token or account)."""
         return replace(self, config_dir=config_dir)
 
+    def for_token(self, token: str) -> GitHub:
+        """The same client acting with an installation token instead of the gh login."""
+        return replace(self, token=token)
+
     def _run(self, *args: str, input_text: str | None = None, check: bool = True) -> subprocess.CompletedProcess:
-        env = {**os.environ, "GH_CONFIG_DIR": self.config_dir} if self.config_dir else None
+        env = None
+        if self.config_dir or self.token:
+            env = {**os.environ, **({"GH_CONFIG_DIR": self.config_dir} if self.config_dir else {}),
+                   **({"GH_TOKEN": self.token} if self.token else {})}
         p = subprocess.run([self.gh, *args], capture_output=True, text=True, input=input_text, env=env,
                            stdin=None if input_text is not None else subprocess.DEVNULL)
         if check and p.returncode != 0:
@@ -90,14 +98,15 @@ class GitHub:
         p = self._run("search", "prs", *flags, "--state=open", "-L", "50", "--json", SEARCH_FIELDS)
         return json.loads(p.stdout or "[]")
 
-    def open_review_commit(self, repo: str, number: int, login: str) -> str:
-        """Commit of `login`'s latest unresolved review (CHANGES_REQUESTED or COMMENTED after their last APPROVED/DISMISSED), else ''."""
+    def open_review_commit(self, repo: str, number: int, logins: list[str]) -> str:
+        """Commit of the latest unresolved review by any of `logins` (CHANGES_REQUESTED or COMMENTED after their last APPROVED/DISMISSED), else ''."""
         if not valid_repo(repo):
             raise ValueError(f"bad repository name: {repo!r}")
+        mine = {login.casefold() for login in logins}
         p = self._run("api", f"repos/{repo}/pulls/{number}/reviews?per_page=100")
         last = ""
         for r in json.loads(p.stdout or "[]"):
-            if str((r.get("user") or {}).get("login") or "").casefold() != login.casefold():
+            if str((r.get("user") or {}).get("login") or "").casefold() not in mine:
                 continue
             state = r.get("state")
             if state in ("APPROVED", "DISMISSED"):
@@ -105,6 +114,27 @@ class GitHub:
             elif state in ("CHANGES_REQUESTED", "COMMENTED"):
                 last = str(r.get("commit_id") or "")
         return last
+
+    def app_id(self, slug: str) -> int:
+        """A GitHub App's numeric id, from its public page."""
+        return int(self._run("api", f"apps/{slug}", "-q", ".id").stdout.strip())
+
+    def installation_token(self, repo: str, app_jwt: str) -> str:
+        """A one-hour token of the app's installation on `repo`, limited to that repo and to pull requests.
+
+        The JWT rides on gh's command line, where other local processes can read it: keep it short-lived.
+        """
+        if not valid_repo(repo):
+            raise ValueError(f"bad repository name: {repo!r}")
+        bearer = ("-H", f"Authorization: Bearer {app_jwt}")
+        p = self._run("api", f"repos/{repo}/installation", *bearer, "-q", ".id", check=False)
+        if p.returncode != 0:
+            raise GhError(f"the GitHub App is not installed on {repo}, or its key is wrong: "
+                          f"{(p.stderr or p.stdout).strip()[:200]}")
+        scope = {"repositories": [repo.split("/", 1)[1]], "permissions": {"pull_requests": "write"}}
+        p = self._run("api", "-X", "POST", f"app/installations/{p.stdout.strip()}/access_tokens", *bearer,
+                      "--input", "-", "-q", ".token", input_text=json.dumps(scope))
+        return p.stdout.strip()
 
     def create_review(self, repo: str, number: int, payload: dict) -> tuple[bool, str]:
         p = self._run("api", "-X", "POST", f"repos/{repo}/pulls/{number}/reviews", "--input", "-",
