@@ -172,7 +172,7 @@ def check(
     store: Store,
     accounts: list[GitHub],
     log: Callable[[str], None],
-    review: Callable[[Waiting], tuple[bool, str]] | None = None,
+    review: Callable[[Waiting], tuple[bool, str]] | None = None,  # (ok, outcome or error, one line)
     send: Callable[..., Delivery] = notify,
 ) -> int:
     def ping(title: str, msg: str, url: str = "") -> None:
@@ -204,10 +204,11 @@ def check(
         store.forget_done(w.key)
         store.add_seen(w.seen_key)
         store.add_inbox(w.key, w.reason, w.title, w.url)
-        if cfg.watch_mode == "auto":
-            store.enqueue_auto(w.key)
         log(f"new: {w.key} [{w.reason}] {w.title}")
-        ping(f"PR {w.reason}: {w.key}", w.title, w.url)
+        if cfg.watch_mode == "auto":
+            store.enqueue_auto(w.key)  # its review's outcome is the notification
+        else:
+            ping(f"PR {w.reason}: {w.key}", w.title, w.url)
     if cfg.watch_mode == "auto" and review is not None:
         by_key = {w.key: w for w in current}
         queued = [by_key[k] for k in store.auto_queue() if k in by_key]
@@ -225,15 +226,16 @@ def check(
             if files > cfg.auto_max_files:
                 log(f"auto: skipped {w.key} ({files} files > auto_max_files)")
                 store.dequeue_auto(w.key)
+                ping(f"PR {w.reason}: {w.key}", f"{w.title}. Too large to review automatically ({files} files).", w.url)
                 continue
             ran += 1
             store.dequeue_auto(w.key)
             ok, detail = review(w)
             if ok:
                 store.mark_done(w.key)
-                log(f"auto: reviewed {w.key} -> {detail}")
-                ping(f"Review ready: {w.key}", w.title, f"file://{detail}")
+                log(f"auto: reviewed {w.key}: {detail}")
+                ping(f"Review ready: {w.key}", f"{w.title}. {detail}", w.url)
             else:
                 log(f"auto: review of {w.key} failed: {detail[:300]}")
-                ping(f"Review failed: {w.key}", f"Run prr review {w.key} to see why")
+                ping(f"Review failed: {w.key}", f"{w.title}. Run prr review {w.key} to see why.", w.url)
     return 0

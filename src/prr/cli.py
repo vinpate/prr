@@ -126,6 +126,14 @@ def _submit_review(data: dict, meta: dict, gh: GitHub, yes: bool, blocking_event
     raise app.UserError(f"could not submit {event} review: {err[:300]}")
 
 
+def _posted_where(data: dict, mode: str) -> str:
+    """Where an auto review ended up, for its notification."""
+    if mode == "pending" and not post.pending_payload(data)[0]["comments"]:
+        return "nothing to post on the PR"
+    return {"pending": "draft review on the PR, only you see it until you submit it",
+            "submit": "review submitted", "comment": "posted as a comment"}[mode]
+
+
 def _post(data: dict, gh: GitHub, mode: str, yes: bool, blocking_event: str = "REQUEST_CHANGES") -> int:
     ch = data["change"]
     if ch["mode"] != "pr":
@@ -338,8 +346,10 @@ def _watch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, stor
                 out = app.review_pr(w.key, cfg, paths, pr_gh, runner, store, opts=app.ReviewOptions(auto=True))
         except Exception as e:  # keep the watcher alive whatever happens in one review
             return False, f"{type(e).__name__}: {e}"
-        ok = out.review.status != "failed"
-        if ok and cfg.auto_post:
+        if out.review.status == "failed":
+            return False, f"the review failed; report: {out.md}"
+        where = f"saved locally: prr show {w.key}"
+        if cfg.auto_post:
             try:
                 visibility = "unknown"
                 if cfg.auto_post == "submit":
@@ -358,9 +368,11 @@ def _watch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, stor
                     elif visibility != "unknown":
                         wlog(f"auto: {w.repo} is {visibility} or outside auto_submit_repos; posting pending review instead")
                 _post(out.data, pr_gh, mode, yes=True, blocking_event=cfg.blocking_event)
+                where = _posted_where(out.data, mode)
             except (app.UserError, GhError) as e:
                 wlog(f"auto: could not post {w.key}: {e}")
-        return ok, str(out.md)
+                where = f"not posted: prr post {w.key}"
+        return True, f"{post.summary_line(out.data)} {where[:1].upper()}{where[1:]}."
 
     if args.dry_run:
         return _watch_preview(cfg, store, accounts, wlog)

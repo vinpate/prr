@@ -128,6 +128,7 @@ def test_auto_mode_caps(env, wgh, capsys, monkeypatch):
             class review:  # noqa: N801
                 status = "ok"
             md = Path("/tmp/fake-report.md")
+            data = {"status": "ok", "findings": []}
         return Out()
 
     monkeypatch.setattr("prr.app.review_pr", fake_review_pr)
@@ -140,7 +141,10 @@ def test_auto_mode_caps(env, wgh, capsys, monkeypatch):
     env["notify_log"].write_text("")
     run(capsys, ["watch"], wgh)
     assert calls == ["acme/mono#40", "acme/mono#41"]
-    assert any("Review ready: acme/mono#40" in x and "file:///tmp/fake-report.md" in x for x in notes(env))
+    ready = [x for x in notes(env) if x.startswith("Review ready: acme/mono#40|")]
+    assert ready == ["Review ready: acme/mono#40|n40. No issues found. Saved locally: prr show acme/mono#40.|"
+                     "https://github.com/acme/mono/pull/40"]
+    assert not any(x.startswith("PR review requested:") for x in notes(env))  # auto mode: outcomes only
     log = (Paths.from_env().state / "watch.log").read_text()
     assert "per-run cap reached" in log
     wgh.searches["review"].append(item("acme/mono", 50, "big"))
@@ -148,6 +152,7 @@ def test_auto_mode_caps(env, wgh, capsys, monkeypatch):
     calls.clear()
     run(capsys, ["watch"], wgh)
     assert calls == ["acme/mono#42"] and "skipped acme/mono#50" in (Paths.from_env().state / "watch.log").read_text()
+    assert any(x.startswith("PR review requested: acme/mono#50|big. Too large") for x in notes(env))
     calls.clear()
     run(capsys, ["watch"], wgh)
     assert calls == []  # drained 42 and dequeued oversized 50; nothing left to re-run
@@ -164,6 +169,7 @@ def test_queue_inbox_requeues_without_duplicate_new_notifications(env, wgh, caps
             class review:  # noqa: N801
                 status = "ok"
             md = Path("/tmp/fake-report.md")
+            data = {"status": "ok", "findings": []}
         return Out()
 
     monkeypatch.setattr("prr.app.review_pr", fake_review_pr)
@@ -222,7 +228,8 @@ def test_notification_backends(tmp_path, monkeypatch):
         s.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:/usr/bin:/bin")
     assert notify.notify("t", "m", "https://github.com/x/y/pull/1") == notify.Delivery("terminal-notifier")
-    assert "-open\nhttps://github.com/x/y/pull/1" in Path(f"{rec}.terminal-notifier").read_text()
+    sent = Path(f"{rec}.terminal-notifier").read_text()
+    assert "-group\nhttps://github.com/x/y/pull/1\n-open\nhttps://github.com/x/y/pull/1" in sent  # one banner per PR
     assert notify.notify("t", "m", "javascript:alert(1)").backend == "terminal-notifier"
     assert "javascript" not in Path(f"{rec}.terminal-notifier").read_text()
     (tmp_path / "bin" / "terminal-notifier").unlink()
@@ -491,6 +498,7 @@ def test_new_commits_after_my_review_are_re_reviewed(env, wgh, capsys, monkeypat
             class review:  # noqa: N801
                 status = "ok"
             md = Path("/tmp/fake-report.md")
+            data = {"status": "ok", "findings": []}
         return Out()
 
     monkeypatch.setattr("prr.app.review_pr", fake_review_pr)
@@ -503,7 +511,7 @@ def test_new_commits_after_my_review_are_re_reviewed(env, wgh, capsys, monkeypat
     env["notify_log"].write_text("")
     run(capsys, ["watch"], wgh)
     assert calls == ["acme/mono#7"]
-    assert any(n.startswith("PR updated since my review: acme/mono#7|") for n in notes(env))
+    assert [n.split("|")[0] for n in notes(env)] == ["Review ready: acme/mono#7"]  # the outcome, not the arrival
 
     calls.clear()
     run(capsys, ["watch"], wgh)
@@ -534,6 +542,7 @@ def test_re_requested_done_pr_stays_queued_past_the_cap(env, wgh, capsys, monkey
             class review:  # noqa: N801
                 status = "ok"
             md = Path("/tmp/fake-report.md")
+            data = {"status": "ok", "findings": []}
         return Out()
 
     monkeypatch.setattr("prr.app.review_pr", fake_review_pr)

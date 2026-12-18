@@ -32,7 +32,8 @@ def argv_for(backend: str, title: str, message: str, url: str, cmd: str = "") ->
     if backend == "notify_cmd":
         return [cmd, title, message, url]
     if backend == "terminal-notifier":
-        return ["terminal-notifier", "-title", title, "-message", message, "-group", "prr"] + (["-open", url] if url else [])
+        # one group per URL: a later banner about the same PR replaces the earlier one, others stay
+        return ["terminal-notifier", "-title", title, "-message", message, "-group", url or "prr"] + (["-open", url] if url else [])
     if backend == "osascript":
         return [*_OSASCRIPT, message, title]
     return ["notify-send", title, message]
