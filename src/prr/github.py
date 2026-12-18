@@ -20,6 +20,12 @@ class GhError(RuntimeError):
     pass
 
 
+@dataclass(frozen=True)
+class ReviewState:
+    reviewed: bool  # one of the logins submitted a review
+    open_commit: str  # commit of a review still unresolved (Request changes or Comment, not approved since), else ""
+
+
 def parse_target(target: str, default_repo: str | None) -> tuple[str, int]:
     """'123', 'owner/repo#123' or a PR URL -> (repo, number). Raises ValueError."""
     t = target.strip()
@@ -98,22 +104,23 @@ class GitHub:
         p = self._run("search", "prs", *flags, "--state=open", "-L", "50", "--json", SEARCH_FIELDS)
         return json.loads(p.stdout or "[]")
 
-    def open_review_commit(self, repo: str, number: int, logins: list[str]) -> str:
-        """Commit of the latest unresolved review by any of `logins` (CHANGES_REQUESTED or COMMENTED after their last APPROVED/DISMISSED), else ''."""
+    def review_state(self, repo: str, number: int, logins: list[str]) -> ReviewState:
+        """Submitted reviews by `logins` on a PR. GitHub keeps each reviewer's state apart, and so does this."""
         if not valid_repo(repo):
             raise ValueError(f"bad repository name: {repo!r}")
         mine = {login.casefold() for login in logins}
         p = self._run("api", f"repos/{repo}/pulls/{number}/reviews?per_page=100")
-        last = ""
+        last: dict[str, str] = {}  # login -> commit of its unresolved review, "" once approved or dismissed
         for r in json.loads(p.stdout or "[]"):
-            if str((r.get("user") or {}).get("login") or "").casefold() not in mine:
+            login = str((r.get("user") or {}).get("login") or "").casefold()
+            if login not in mine:
                 continue
             state = r.get("state")
             if state in ("APPROVED", "DISMISSED"):
-                last = ""
+                last[login] = ""
             elif state in ("CHANGES_REQUESTED", "COMMENTED"):
-                last = str(r.get("commit_id") or "")
-        return last
+                last[login] = str(r.get("commit_id") or "")
+        return ReviewState(reviewed=bool(last), open_commit=next((c for c in last.values() if c), ""))
 
     def app_id(self, slug: str) -> int:
         """A GitHub App's numeric id, from its public page."""
@@ -134,7 +141,10 @@ class GitHub:
         scope = {"repositories": [repo.split("/", 1)[1]], "permissions": {"pull_requests": "write"}}
         p = self._run("api", "-X", "POST", f"app/installations/{p.stdout.strip()}/access_tokens", *bearer,
                       "--input", "-", "-q", ".token", input_text=json.dumps(scope))
-        return p.stdout.strip()
+        token = p.stdout.strip()
+        if not token:  # an empty token would make gh fall back to your login while the log names the app
+            raise GhError(f"GitHub returned no installation token for {repo}")
+        return token
 
     def create_review(self, repo: str, number: int, payload: dict) -> tuple[bool, str]:
         p = self._run("api", "-X", "POST", f"repos/{repo}/pulls/{number}/reviews", "--input", "-",

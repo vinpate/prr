@@ -557,3 +557,20 @@ def test_re_requested_done_pr_stays_queued_past_the_cap(env, wgh, capsys, monkey
     assert len(calls) == 1
     run(capsys, ["watch"], wgh)
     assert set(calls) == {"acme/mono#40", "acme/mono#41"}
+
+
+def test_request_the_app_answered_waits_only_for_new_commits(env, wgh, capsys, monkeypatch):
+    # the app's review leaves your review request in place, so the request alone must not mean "waiting"
+    monkeypatch.setenv("PRR_GITHUB_APP", "prr-bot")
+    monkeypatch.setenv("PRR_GITHUB_APP_KEY_CMD", "true")
+    wgh.searches = {"review": [item("acme/mono", 7, "fix"), item("acme/mono", 9, "new")], "assigned": [], "changes": []}
+    wgh.prs[("acme/mono", 7)] = {"changedFiles": 2, "headRefOid": "b" * 40}
+    wgh.review_commits[("acme/mono", 7)] = ""  # the app approved it
+    rc, out, _ = run(capsys, ["watch", "--dry-run"], wgh)
+    assert rc == 0 and "waiting: 1" in out and "acme/mono#9" in out
+    assert ["me", "prr-bot[bot]"] in wgh.review_logins
+    assert any("--reviewed-by=app/prr-bot" in f for c in wgh.calls if c[0] == "search" for f in c[1])
+
+    wgh.review_commits[("acme/mono", 7)] = "a" * 40  # the app asked for changes on an older commit
+    rc, out, _ = run(capsys, ["watch", "--dry-run"], wgh)
+    assert "waiting: 2" in out and "acme/mono#7\tupdated since my review" in out

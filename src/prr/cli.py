@@ -107,22 +107,27 @@ def _submit_review(data: dict, meta: dict, gh: GitHub, poster: Poster, opts: Pos
     if not event:
         app.log(f"{ch['label']} is {pr_state.lower()} with no findings; nothing to submit")
         return 0
+    if poster.app and not viewer and event != "COMMENT":
+        # GitHub stops you approving your own PR, but not the app: unsure whose PR this is, only comment
+        app.log("could not tell who you are on GitHub; the app submits a COMMENT review instead")
+        event = "COMMENT"
     if not opts.yes and not _confirm(f"Submit a {event} review on {ch['url']} as {poster.name}?"):
         app.log("not submitted (use --yes when there is no terminal)")
         return 1 if not sys.stdin.isatty() else 0
+    client = poster.connect()
     inline, fallback = post.submitted_payload(data, event)
-    ok, err = poster.gh.create_review(repo, num, inline)
+    ok, err = client.create_review(repo, num, inline)
     if not ok and "own pull request" in err.lower() and event != "COMMENT":
         event = "COMMENT"
         inline, fallback = post.submitted_payload(data, event)
-        ok, err = poster.gh.create_review(repo, num, inline)
+        ok, err = client.create_review(repo, num, inline)
     if ok:
         n_comments = len(inline.get("comments", []))
         app.log(f"submitted {event} review with {n_comments} inline comment(s) on {ch['url']} as {poster.name}")
         return 0
     if "comments" in inline:
         app.log(f"inline comments were rejected ({err[:160]}); submitting a body-only {event} review instead")
-        ok, err = poster.gh.create_review(repo, num, fallback)
+        ok, err = client.create_review(repo, num, fallback)
         if ok:
             app.log(f"submitted body-only {event} review on {ch['url']} as {poster.name}")
             return 0
@@ -131,34 +136,35 @@ def _submit_review(data: dict, meta: dict, gh: GitHub, poster: Poster, opts: Pos
 
 @dataclass
 class Poster:
-    gh: GitHub
     name: str  # who the PR will show, for the prompt and the log
+    connect: Callable[[], GitHub]  # the client that posts; for the app this reads the key and mints a token
+    app: bool = False
 
 
-# repo -> the client that submits reviews and comments there; called only when one is about to be posted
+# repo -> who submits reviews and comments there
 PosterFor = Callable[[str], Poster]
-
-
-def _own_login(gh: GitHub) -> PosterFor:
-    return lambda repo: Poster(gh, "your GitHub account")
 
 
 def _poster_for(cfg: Config, gh: GitHub) -> PosterFor:
     """The GitHub App for repos in github_app_repos (its key is read per post), else your own gh login."""
-    if not cfg.github_app:
-        return _own_login(gh)
 
     def pick(repo: str) -> Poster:
-        if not watch.allowed(repo, cfg.github_app_repos):
-            return Poster(gh, "your GitHub account")
-        try:
-            key = billing_mod.run_secret_cmd(cfg.github_app_key_cmd, "github_app_key_cmd")
-        except billing_mod.BillingError as e:
-            raise app.UserError(str(e)) from e
-        bot = ghapp.installation_client(gh, cfg.github_app, repo, key, int(time.time()))
-        return Poster(bot, ghapp.bot_login(cfg.github_app))
+        if not cfg.github_app or not watch.allowed(repo, cfg.github_app_repos):
+            return Poster("your GitHub account", lambda: gh)
+        return Poster(ghapp.bot_login(cfg.github_app), lambda: _app_client(cfg, gh, repo), app=True)
 
     return pick
+
+
+def _app_client(cfg: Config, gh: GitHub, repo: str) -> GitHub:
+    try:
+        key = billing_mod.run_secret_cmd(cfg.github_app_key_cmd, "github_app_key_cmd")
+        return ghapp.installation_client(gh, cfg.github_app, repo, key, int(time.time()))
+    except billing_mod.BillingError as e:
+        raise app.UserError(str(e)) from e
+    except (*ghapp.KeyProblem, ValueError) as e:  # not a PEM, an encrypted key, or a bad app id from GitHub
+        raise app.UserError(f"github_app_key_cmd did not print a usable private key for {cfg.github_app}: "
+                            f"{type(e).__name__}") from e
 
 
 @dataclass
@@ -192,7 +198,7 @@ def _post(data: dict, gh: GitHub, opts: PostOptions) -> int:
             return 1 if not sys.stdin.isatty() else 0
         with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as fh:
             fh.write(post.comment_markdown(data))
-        poster.gh.comment(repo, num, Path(fh.name))
+        poster.connect().comment(repo, num, Path(fh.name))
         Path(fh.name).unlink(missing_ok=True)
         app.log(f"posted a comment on {ch['url']} as {poster.name}")
         return 0

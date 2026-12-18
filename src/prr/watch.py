@@ -110,11 +110,27 @@ def _eligible(it: dict, cfg: Config, me: str, ignored: set[str]) -> tuple[str, i
     return repo, number, title, str(it.get("url", ""))
 
 
+def _updated_since_review(gh: GitHub, repo: str, number: int, reviewers: list[str]) -> tuple[bool, str]:
+    """(someone in `reviewers` reviewed it, the new head when their unresolved review is on an older commit, else "")."""
+    state = gh.review_state(repo, number, reviewers)
+    if not state.open_commit:
+        return state.reviewed, ""
+    head = str(gh.pr_view(repo, number).get("headRefOid") or "")
+    return state.reviewed, head if head and head != state.open_commit else ""
+
+
 def collect(gh: GitHub, cfg: Config, me: str) -> list[Waiting]:
     """Raises GhError if any search fails: an outage must never look like 'nothing is waiting'."""
     batches = [("review requested", gh.search("--review-requested=@me"))]
     if cfg.watch_include_assigned:
         batches.append(("assigned", gh.search("--assignee=@me")))
+    reviewers, reviewed_by = [me], [gh.search("--reviewed-by=@me")]
+    if cfg.github_app:  # reviews prr submitted as the app are yours to follow up too
+        reviewers.append(ghapp.bot_login(cfg.github_app))
+        try:
+            reviewed_by.append(gh.search(f"--reviewed-by={ghapp.search_login(cfg.github_app)}"))
+        except GhError as e:
+            raise GhError(f"github_app {cfg.github_app!r}: is it the app's slug? {e}") from e
     ignored = {_norm_author(a) for a in cfg.watch_ignore_authors if a.strip()}
     out: dict[str, Waiting] = {}
     for reason, items in batches:
@@ -123,12 +139,15 @@ def collect(gh: GitHub, cfg: Config, me: str) -> list[Waiting]:
             if not info:
                 continue
             repo, number, title, url = info
+            if cfg.github_app and reason == "review requested":
+                # the app's review does not clear your review request: a PR it answered is not waiting on you
+                reviewed, head = _updated_since_review(gh, repo, number, reviewers)
+                if reviewed:
+                    if head:
+                        out[f"{repo}#{number}"] = Waiting(repo, number, UPDATED, title, url, gh.config_dir, head=head)
+                    continue
             w = Waiting(repo, number, reason, title, url, gh.config_dir)
             out.setdefault(w.key, w)
-    reviewers, reviewed_by = [me], [gh.search("--reviewed-by=@me")]
-    if cfg.github_app:  # reviews prr submitted as the app are yours to follow up too
-        reviewers.append(ghapp.bot_login(cfg.github_app))
-        reviewed_by.append(gh.search(f"--reviewed-by={ghapp.search_login(cfg.github_app)}"))
     for it in (it for batch in reviewed_by for it in batch):
         info = _eligible(it, cfg, me, ignored)
         if not info:
@@ -137,9 +156,8 @@ def collect(gh: GitHub, cfg: Config, me: str) -> list[Waiting]:
         key = f"{repo}#{number}"
         if key in out:
             continue
-        head = str(gh.pr_view(repo, number).get("headRefOid") or "")
-        reviewed = gh.open_review_commit(repo, number, reviewers)
-        if reviewed and head and head != reviewed:
+        _, head = _updated_since_review(gh, repo, number, reviewers)
+        if head:
             out[key] = Waiting(repo, number, UPDATED, title, url, gh.config_dir, head=head)
     return list(out.values())
 

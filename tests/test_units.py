@@ -280,10 +280,10 @@ def test_blocking_verdict_config(env):
     assert Config(blocking_verdict="request_changes").blocking_event == "REQUEST_CHANGES"
 
 
-def test_open_review_commit_tracks_latest_unresolved_review(monkeypatch):
+def test_review_state_keeps_each_reviewer_apart(monkeypatch):
     import json
 
-    from prr.github import GitHub
+    from prr.github import GitHub, ReviewState
 
     payloads: list[list[dict]] = []
 
@@ -293,22 +293,19 @@ def test_open_review_commit_tracks_latest_unresolved_review(monkeypatch):
     monkeypatch.setattr("prr.github.subprocess.run", fake_run)
     payloads.append([
         {"user": {"login": "me"}, "state": "COMMENTED", "commit_id": "c1"},
-        {"user": {"login": "other"}, "state": "APPROVED", "commit_id": "c9"},
+        {"user": {"login": "other"}, "state": "CHANGES_REQUESTED", "commit_id": "c9"},
         {"user": {"login": "me"}, "state": "APPROVED", "commit_id": "c2"},
         {"user": {"login": "me"}, "state": "COMMENTED", "commit_id": "c3"},
         {"user": {"login": "me"}, "state": "PENDING", "commit_id": "c4"},
     ])
-    assert GitHub().open_review_commit("acme/mono", 7, ["me"]) == "c3"
+    assert GitHub().review_state("acme/mono", 7, ["me"]) == ReviewState(True, "c3")
 
-    # a review prr submitted as the GitHub App counts as yours
-    payloads.append([
-        {"user": {"login": "me"}, "state": "APPROVED", "commit_id": "c1"},
-        {"user": {"login": "prr-bot[bot]"}, "state": "COMMENTED", "commit_id": "c2"},
-    ])
-    assert GitHub().open_review_commit("acme/mono", 7, ["me", "prr-bot[bot]"]) == "c2"
-
+    # your old Request changes stays open after the app approves the fix
     payloads.append([
         {"user": {"login": "me"}, "state": "CHANGES_REQUESTED", "commit_id": "c1"},
-        {"user": {"login": "me"}, "state": "APPROVED", "commit_id": "c2"},
+        {"user": {"login": "prr-bot[bot]"}, "state": "APPROVED", "commit_id": "c2"},
     ])
-    assert GitHub().open_review_commit("acme/mono", 7, ["me"]) == ""
+    assert GitHub().review_state("acme/mono", 7, ["me", "prr-bot[bot]"]) == ReviewState(True, "c1")
+
+    payloads.append([{"user": {"login": "me"}, "state": "PENDING", "commit_id": "c1"}])
+    assert GitHub().review_state("acme/mono", 7, ["me"]) == ReviewState(False, "")

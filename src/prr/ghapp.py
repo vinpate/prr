@@ -12,6 +12,9 @@ import jwt
 
 from prr.github import GitHub
 
+# what signing raises for a key that is not an unencrypted RSA PEM
+KeyProblem = (jwt.PyJWTError, TypeError)
+
 JWT_SECONDS = 120  # GitHub allows 10 minutes; the JWT is used at once, and gh's argv shows it
 
 

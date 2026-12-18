@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -157,6 +158,8 @@ class Config:
         if cfg.watch_mode == "auto" and not cfg.watch_repos:
             # auto mode reviews untrusted PRs with nobody watching: only in repos you name
             raise ValueError("watch_mode = 'auto' needs watch_repos: the owners or owner/repo it may review")
+        if cfg.github_app and not re.fullmatch(r"[a-z0-9][a-z0-9-]*", cfg.github_app):
+            raise ValueError(f"github_app must be the app's slug (as in github.com/apps/<slug>), not {cfg.github_app!r}")
         if cfg.github_app and not cfg.github_app_key_cmd:
             raise ValueError("github_app needs github_app_key_cmd: a command that prints the app's private key")
         if cfg.auto_post not in POST_MODES:

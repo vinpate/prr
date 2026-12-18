@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from prr import cli
-from prr.github import GhError, GitHub
+from prr.github import GhError, GitHub, ReviewState
 from prr.runner import StageResult, StageSpec
 
 
@@ -121,7 +121,8 @@ def pr_data(head: str, base: str, **over) -> dict:
 class FakeGitHub(GitHub):
     prs: dict = field(default_factory=dict)  # (repo, num) -> pr data
     searches: dict = field(default_factory=lambda: {"review": [], "assigned": [], "changes": []})
-    review_commits: dict = field(default_factory=dict)  # (repo, num) -> commit sha of latest CHANGES_REQUESTED
+    review_commits: dict = field(default_factory=dict)  # (repo, num) -> commit of an open review; "" = reviewed, resolved
+    review_logins: list = field(default_factory=list)
     logged_in: bool = True
     search_fails: bool = False
     fail_inline: bool = False
@@ -162,8 +163,10 @@ class FakeGitHub(GitHub):
             return list(self.searches.get("changes", []))
         return list(self.searches["review" if any("review-requested" in f for f in flags) else "assigned"])
 
-    def open_review_commit(self, repo, number, logins):
-        return self.review_commits.get((repo, number), "")
+    def review_state(self, repo, number, logins):
+        self.review_logins.append(list(logins))
+        commit = self.review_commits.get((repo, number))
+        return ReviewState(reviewed=commit is not None, open_commit=commit or "")
 
     def app_id(self, slug):
         return 4242

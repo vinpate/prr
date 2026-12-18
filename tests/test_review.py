@@ -367,3 +367,8 @@ def test_github_app_submits_but_pending_drafts_stay_yours(env, remote, gh, capsy
     before = len(gh.reviews)
     rc, _, err = run_cli(capsys, ["post", "acme/mono#7", "--submit", "--yes"], fr, gh)
     assert rc == 1 and len(gh.reviews) == before and "github_app_key_cmd" in err
+
+    # a key command that prints something other than a private key is an error, not a traceback
+    monkeypatch.setenv("PRR_GITHUB_APP_KEY_CMD", "echo not-a-key")
+    rc, _, err = run_cli(capsys, ["post", "acme/mono#7", "--submit", "--yes"], fr, gh)
+    assert rc == 1 and len(gh.reviews) == before and "usable private key" in err
