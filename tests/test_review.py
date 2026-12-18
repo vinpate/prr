@@ -63,6 +63,7 @@ def test_review_end_to_end(env, remote, gh, capsys):
 
 def test_size_caps_and_deep(env, remote, gh, capsys, monkeypatch):
     monkeypatch.setenv("STEWARD_MAX_FILE_BYTES", "2000")
+    monkeypatch.setenv("STEWARD_AGENT_MODELS", "tests=sonnet")  # --model below wins over it
     fr = FakeRunner(outputs={})
     rc, out, err = run_cli(capsys, ["review", "acme/mono#7", "-q", "--deep", "--model", "claude-haiku-5-5"], fr, gh)
     assert rc == 0, err
@@ -74,6 +75,19 @@ def test_size_caps_and_deep(env, remote, gh, capsys, monkeypatch):
     data = json.loads(report_path(out).with_suffix(".json").read_text())
     assert any(s["file"] == "packages/api/src/big.ts" for s in data["change"]["skipped"])
     assert "No findings." in report_path(out).read_text()
+
+
+def test_agent_models_move_chosen_reviewers_only(env, remote, gh, capsys, monkeypatch):
+    monkeypatch.setenv("STEWARD_MODEL", "opus")
+    monkeypatch.setenv("STEWARD_AGENT_MODELS", "tests=sonnet architecture=sonnet")
+    fr = FakeRunner(outputs={"correctness": [FINDING_A]})
+    rc, _, err = run_cli(capsys, ["pr", "acme/mono#7", "-q", "--deep"], fr, gh)
+    assert rc == 0, err
+    assert {s.name: s.model for s in fr.specs if not s.name.startswith("verifier")} == {
+        "correctness": "opus", "security": "opus", "tests": "sonnet", "architecture": "sonnet"}
+    monkeypatch.setenv("STEWARD_AGENT_MODELS", "verifier=haiku")
+    rc, _, err = run_cli(capsys, ["pr", "acme/mono#7", "-q"], fr, gh)
+    assert rc == 2 and "agent_models entry 'verifier=haiku'" in err
 
 
 def test_auto_selection_on_bigger_change(env, remote, gh, capsys):

@@ -8,11 +8,10 @@ from dataclasses import dataclass
 from importlib import resources
 from pathlib import PurePosixPath
 
-from steward.config import Config
+from steward.config import SPECIALISTS, Config
 from steward.findings import Finding
 from steward.staging import Change, context_text, rules_text
 
-SPECIALISTS = ("correctness", "security", "tests", "architecture")
 DOC_EXT = {".md", ".mdx", ".rst", ".txt", ".adoc", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico"}
 CONTRACT = re.compile(
     r"(^|/)(index\.(ts|tsx|js|mjs|cjs)|__init__\.py|package\.json|pyproject\.toml|go\.mod|Cargo\.toml"

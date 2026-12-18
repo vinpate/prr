@@ -118,6 +118,8 @@ async def run_review(
     if engine == "code-review":
         await _code_review(run)
         return review
+    # per-reviewer overrides apply to Claude engines only; agy has its own model names, and --model means every stage
+    overrides = {} if model or engine == "agy" else cfg.agent_model_map
     specs = [
         StageSpec(
             name=name,
@@ -126,7 +128,7 @@ async def run_review(
             prompt=agents.specialist_prompt(ch),
             schema=schema.json_schema(schema.SpecialistOutput),
             cwd=ch.wt,
-            model=run.model,
+            model=overrides.get(name, run.model),
             effort=cfg.effort,
             max_turns=cfg.stage_max_turns,
             timeout=cfg.stage_timeout,
@@ -135,7 +137,8 @@ async def run_review(
         )
         for name in sel.names
     ]
-    log(f"reviewing {ch.label}: {', '.join(sel.names)} in parallel ({run.model})")
+    log(f"reviewing {ch.label}: {', '.join(f'{s.name} ({s.model})' if s.model != run.model else s.name for s in specs)}"
+        f" in parallel ({run.model})")
     results = await asyncio.gather(*(runner.run(s) for s in specs))
     review.stages.extend(results)
 

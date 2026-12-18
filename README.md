@@ -145,6 +145,7 @@ With `sentry_org` set, the watcher also opens incidents on its own: for unresolv
   ```
 
   `fable` is Claude Code's alias for the latest Fable, so the verifier moves to new releases without a config change. The API behind the `managed` engine takes only full IDs, so that engine turns `opus`, `sonnet`, `haiku` and `fable` into the IDs listed in `MODEL_IDS` in `src/steward/managed.py`. That table follows new releases only when someone edits it; a test fails when an `anthropic` SDK upgrade lists a newer model, which is when to edit it.
+- `agent_models`: a different model for some reviewers, as `reviewer=model` pairs. `["tests=sonnet", "architecture=sonnet"]` keeps correctness and security on `model` and runs the two reviewers whose findings are mostly nits on a cheaper model; the verifier still checks every finding. `--model` and the agy engine ignore it.
 - `agy_model` and `agy_verifier_model`: models for `--engine agy` / `auto_engine = "agy"` (default `gemini-4-neon-medium`; list available IDs with `agy models`), kept separate from `model` / `verifier_model` so Claude aliases like `opus` and `fable` can coexist with `auto_engine = "agy"`.
 - `area_roots`: the folders whose subfolders are packages in your monorepo
 - `watch_repos`

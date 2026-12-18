@@ -58,6 +58,7 @@ BLOCKING_VERDICTS = ("request_changes", "comment")
 EFFORTS = ("", "low", "medium", "high", "xhigh", "max")  # "" = the model's default
 DEFAULT_AREA_ROOTS = ["packages", "apps", "services", "libs", "crates", "modules", "projects", "plugins", "tools"]
 DEFAULT_WATCH_IGNORE_AUTHORS = ["dependabot"]
+SPECIALISTS = ("correctness", "security", "tests", "architecture")
 
 
 @dataclass
@@ -67,6 +68,7 @@ class Config:
     verifier_model: str = ""  # empty = same as model
     effort: str = ""  # specialists: low | medium | high | xhigh | max; empty = the model's default
     verifier_effort: str = ""  # empty = same as effort
+    agent_models: list[str] = field(default_factory=list)  # "reviewer=model" overrides of `model`, e.g. "tests=sonnet"
     stage_max_turns: int = 30
     stage_timeout: int = 900  # seconds per Claude stage
     max_budget_usd: float = 0.0  # 0 = off; per review, split across stages (client-side estimate)
@@ -119,6 +121,11 @@ class Config:
     incident_max_per_run: int = 1
     # --- notifications ---
     notify_cmd: str = ""  # executable called as: CMD TITLE MESSAGE URL
+
+    @property
+    def agent_model_map(self) -> dict[str, str]:
+        """agent_models as {reviewer: model}; load() has already refused malformed entries."""
+        return dict(x.split("=", 1) for x in self.agent_models)
 
     @property
     def effective_verifier_model(self) -> str:
@@ -174,10 +181,18 @@ class Config:
             if getattr(cfg, key) not in BILLINGS:
                 raise ValueError(f"{key} must be one of {', '.join(BILLINGS)}")
         _check_sentry(cfg)
+        _check_agent_models(cfg.agent_models)
         for key in ("effort", "verifier_effort"):
             if getattr(cfg, key) not in EFFORTS:
                 raise ValueError(f"{key} must be empty or one of {', '.join(EFFORTS[1:])}")
         return cfg
+
+
+def _check_agent_models(entries: list[str]) -> None:
+    for x in entries:
+        name, _, model = x.partition("=")
+        if name not in SPECIALISTS or not model:
+            raise ValueError(f"agent_models entry {x!r}: use reviewer=model with a reviewer from {', '.join(SPECIALISTS)}")
 
 
 def _check_sentry(cfg: Config) -> None:
@@ -213,6 +228,7 @@ EXAMPLE_TOML = """\
 # verifier_model = "fable"           # recommended: a stronger, independent verifier; empty = same as model
 # effort = ""                       # specialists: low | medium | high | xhigh | max; empty = the model's default
 # verifier_effort = ""              # empty = same as effort
+# agent_models = ["tests=sonnet", "architecture=sonnet"]   # per-reviewer model overrides (Claude engines; not agy, not --model)
 # stage_max_turns = 30
 # stage_timeout = 900                # seconds per Claude stage
 # max_budget_usd = 0                 # 0 = off; client-side estimate, split across stages
