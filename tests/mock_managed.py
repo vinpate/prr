@@ -1,7 +1,7 @@
 """A small stand-in for the Managed Agents API (beta), for driving the real `anthropic` SDK offline.
 
-It implements only what prr uses: environments, agents, files, sessions, session events (SSE) and
-archive. Shapes follow the SDK's own type definitions; this proves prr's requests serialize and its
+It implements only what steward uses: environments, agents, files, sessions, session events (SSE) and
+archive. Shapes follow the SDK's own type definitions; this proves steward's requests serialize and its
 event loop works, not that the hosted service behaves the same way. Like the API, it rejects a model
 the SDK's Managed Agents model list does not name (such as the alias "opus") and a budget amount that
 is not whole cents, and it reports a session's
@@ -137,7 +137,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(f"event: {ev['type']}\ndata: {json.dumps(ev)}\n\n".encode())
                 self.wfile.flush()
 
-            first = s["q"].get(timeout=20)  # the user.message prr sends after opening the stream
+            first = s["q"].get(timeout=20)  # the user.message steward sends after opening the stream
             text = " ".join(c.get("text", "") for c in first.get("content", []))
             agent = srv.agents.get(s["body"].get("agent"), {})
             emit({"type": "session.status_running"})

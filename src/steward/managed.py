@@ -1,4 +1,4 @@
-"""Engine `managed`: prr's reviewers as Claude Managed Agents sessions in Anthropic's cloud.
+"""Engine `managed`: steward's reviewers as Claude Managed Agents sessions in Anthropic's cloud.
 
 Same pipeline, same prompts, same verifier and merge; only where each stage runs changes. Each stage
 is one session in a disposable cloud sandbox with no network. The design is based on Anthropic's
@@ -24,8 +24,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from prr.runner import StageResult, StageSpec, stage_cost
-from prr.store import Store
+from steward.runner import StageResult, StageSpec, stage_cost
+from steward.store import Store
 
 TOOLSET = {
     "type": "agent_toolset_20260401",
@@ -131,8 +131,8 @@ class ManagedRunner:
         if cached:
             return cached
         env = await self.client.beta.environments.create(
-            name="prr-review",
-            description="prr: read-only PR reviews, no network",
+            name="steward-review",
+            description="steward: read-only PR reviews, no network",
             config={"type": "cloud", "networking": {"type": "limited", "allowed_hosts": [],
                                                     "allow_package_managers": False, "allow_mcp_servers": False}},
         )
@@ -154,12 +154,12 @@ class ManagedRunner:
         if cached:
             return cached
         agent = await self.client.beta.agents.create(
-            name=f"prr-{kind}-{digest[:8]}",
+            name=f"steward-{kind}-{digest[:8]}",
             model=model,
             system=system,
             tools=[TOOLSET, {"type": "custom", "name": "report", "input_schema": spec.schema,
                              "description": "Return your final answer. Call exactly once, with the complete result."}],
-            metadata={"tool": "prr"},
+            metadata={"tool": "steward"},
         )
         self.store.put(key, agent.id)
         return agent.id
@@ -188,7 +188,7 @@ class ManagedRunner:
             return self._uploads[k]
 
     async def cleanup(self) -> int:
-        """Archive the agents prr created and forget them; the next managed review creates fresh ones."""
+        """Archive the agents steward created and forget them; the next managed review creates fresh ones."""
         done = 0
         for key, agent_id in self.store.items("managed_agent:"):
             with contextlib.suppress(Exception):  # already archived or gone: forget it either way
@@ -229,7 +229,7 @@ class ManagedRunner:
                                     "max_list_cost": {"amount": budget_cents(spec.budget_usd), "currency": "USD"}}
             session = await self.client.beta.sessions.create(
                 agent=agent_id, environment_id=env_id, resources=[*resources, *await self._files(Path(spec.cwd))],
-                title=f"prr {ref.get('label', '')} {spec.name}"[:120], metadata={"tool": "prr", "stage": spec.name}, **kwargs,
+                title=f"steward {ref.get('label', '')} {spec.name}"[:120], metadata={"tool": "steward", "stage": spec.name}, **kwargs,
             )
             session_id = res.session_id = session.id
             await asyncio.wait_for(self._converse(session.id, spec, res), timeout=spec.timeout)

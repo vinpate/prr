@@ -8,9 +8,9 @@ from dataclasses import dataclass
 from importlib import resources
 from pathlib import PurePosixPath
 
-from prr.config import Config
-from prr.findings import Finding
-from prr.staging import Change, context_text, rules_text
+from steward.config import Config
+from steward.findings import Finding
+from steward.staging import Change, context_text, rules_text
 
 SPECIALISTS = ("correctness", "security", "tests", "architecture")
 DOC_EXT = {".md", ".mdx", ".rst", ".txt", ".adoc", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico"}
@@ -22,7 +22,7 @@ CONTRACT = re.compile(
 
 
 def prompt_file(name: str) -> str:
-    return resources.files("prr.prompts").joinpath(f"{name}.md").read_text()
+    return resources.files("steward.prompts").joinpath(f"{name}.md").read_text()
 
 
 @dataclass

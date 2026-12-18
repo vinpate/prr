@@ -54,7 +54,7 @@ def git_env() -> dict[str, str]:
     env = dict(os.environ)
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["LC_ALL"] = "C"
-    if not os.environ.get("PRR_REMOTE_BASE"):
+    if not os.environ.get("STEWARD_REMOTE_BASE"):
         # use HTTPS and gh as the credential helper for github.com for our git calls only
         env.update({
             "GIT_CONFIG_COUNT": "4",
@@ -94,9 +94,9 @@ def slug(s: str) -> str:
 
 
 def ensure_bare_clone(repo: str, repos_dir: Path, gh_clone) -> Path:
-    """One blobless bare clone per repo, reused across reviews (always over HTTPS unless PRR_REMOTE_BASE is set)."""
+    """One blobless bare clone per repo, reused across reviews (always over HTTPS unless STEWARD_REMOTE_BASE is set)."""
     bare = repos_dir / f"{slug(repo)}.git"
-    base = os.environ.get("PRR_REMOTE_BASE")
+    base = os.environ.get("STEWARD_REMOTE_BASE")
     https_url = f"https://github.com/{repo}.git"
     if not bare.exists():
         tmp = bare.with_suffix(".tmp")
@@ -116,10 +116,10 @@ def ensure_bare_clone(repo: str, repos_dir: Path, gh_clone) -> Path:
 def fetch_pr(bare: Path, num: int, base_oid: str, base_ref: str) -> tuple[str, str]:
     """Fetch the PR head and its base commit; return (head_sha, base_sha)."""
     try:
-        git("fetch", "--quiet", "--force", "origin", f"+refs/pull/{num}/head:refs/prr/pr/{num}", cwd=bare)
+        git("fetch", "--quiet", "--force", "origin", f"+refs/pull/{num}/head:refs/steward/pr/{num}", cwd=bare)
     except GitError as e:
         raise GitError(f"could not fetch refs/pull/{num}/head: {e}") from e
-    head = git("rev-parse", f"refs/prr/pr/{num}^{{commit}}", cwd=bare).strip()
+    head = git("rev-parse", f"refs/steward/pr/{num}^{{commit}}", cwd=bare).strip()
     base = ""
     if SHA_RE.match(base_oid or ""):
         have = ok("cat-file", "-e", f"{base_oid}^{{commit}}", cwd=bare)
@@ -128,12 +128,12 @@ def fetch_pr(bare: Path, num: int, base_oid: str, base_ref: str) -> tuple[str, s
             have = ok("cat-file", "-e", f"{base_oid}^{{commit}}", cwd=bare)
         if have:
             base = base_oid
-    refspec = f"+refs/heads/{base_ref}:refs/prr/base/{num}"
+    refspec = f"+refs/heads/{base_ref}:refs/steward/base/{num}"
     if not base and valid_ref(base_ref or "") and ok("fetch", "--quiet", "--force", "origin", refspec, cwd=bare):
-        base = git("rev-parse", f"refs/prr/base/{num}^{{commit}}", cwd=bare).strip()
+        base = git("rev-parse", f"refs/steward/base/{num}^{{commit}}", cwd=bare).strip()
     if not base:
         raise GitError("could not fetch the base commit of the pull request")
-    git("update-ref", f"refs/prr/base/{num}", base, cwd=bare)
+    git("update-ref", f"refs/steward/base/{num}", base, cwd=bare)
     return head, base
 
 

@@ -9,8 +9,8 @@ import re
 from dataclasses import asdict, dataclass, field
 from pathlib import PurePosixPath
 
-from prr.diffparse import FileDiff
-from prr.schema import Candidate, Verdict
+from steward.diffparse import FileDiff
+from steward.schema import Candidate, Verdict
 
 SEVERITY_RANK = {"important": 0, "nit": 1, "pre_existing": 2}
 SEVERITY_WORD = {"important": "Important", "nit": "Nit", "pre_existing": "Pre-existing"}

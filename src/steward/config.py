@@ -1,4 +1,4 @@
-"""Settings: built-in defaults < ~/.config/prr/config.toml < PRR_* environment variables."""
+"""Settings: built-in defaults < ~/.config/steward/config.toml < STEWARD_* environment variables."""
 
 from __future__ import annotations
 
@@ -35,15 +35,15 @@ class Paths:
 
     @property
     def db(self) -> Path:
-        return self.state / "prr.db"
+        return self.state / "steward.db"
 
     @classmethod
     def from_env(cls) -> Paths:
         return cls(
-            config=Path(os.environ.get("PRR_CONFIG_DIR") or _xdg("XDG_CONFIG_HOME", ".config") / "prr"),
-            state=Path(os.environ.get("PRR_STATE_DIR") or _xdg("XDG_STATE_HOME", ".local/state") / "prr"),
-            data=Path(os.environ.get("PRR_DATA_DIR") or _xdg("XDG_DATA_HOME", ".local/share") / "prr"),
-            cache=Path(os.environ.get("PRR_CACHE_DIR") or _xdg("XDG_CACHE_HOME", ".cache") / "prr"),
+            config=Path(os.environ.get("STEWARD_CONFIG_DIR") or _xdg("XDG_CONFIG_HOME", ".config") / "steward"),
+            state=Path(os.environ.get("STEWARD_STATE_DIR") or _xdg("XDG_STATE_HOME", ".local/state") / "steward"),
+            data=Path(os.environ.get("STEWARD_DATA_DIR") or _xdg("XDG_DATA_HOME", ".local/share") / "steward"),
+            cache=Path(os.environ.get("STEWARD_CACHE_DIR") or _xdg("XDG_CACHE_HOME", ".cache") / "steward"),
         )
 
     def ensure(self) -> None:
@@ -51,7 +51,7 @@ class Paths:
             p.mkdir(parents=True, exist_ok=True)
 
 
-ENGINES = ("prr", "code-review", "managed", "agy")
+ENGINES = ("steward", "code-review", "managed", "agy")
 BILLINGS = ("plan", "api")
 POST_MODES = ("", "pending", "submit", "comment")
 BLOCKING_VERDICTS = ("request_changes", "comment")
@@ -83,18 +83,18 @@ class Config:
     rules_inline_bytes: int = 24_000
     keep_api_key: bool = False  # True = billing=api may take its key from ANTHROPIC_API_KEY (plan billing always removes it)
     # --- engines and billing ---
-    engine: str = "prr"  # prr | code-review | managed | agy  (manual reviews)
-    auto_engine: str = "prr"  # engine for reviews the watcher starts in auto mode
+    engine: str = "steward"  # steward | code-review | managed | agy  (manual reviews)
+    auto_engine: str = "steward"  # engine for reviews the watcher starts in auto mode
     agy_model: str = "gemini-4-neon-medium"  # specialists when engine = agy
     agy_verifier_model: str = ""  # verifier when engine = agy; empty = same as agy_model
     billing: str = "plan"  # plan = your Claude login | api = Console API key
     auto_billing: str = "api"  # watcher auto reviews; falls back to plan when no API key is configured
-    api_key_cmd: str = ""  # command that prints the Console API key (or set PRR_ANTHROPIC_API_KEY)
+    api_key_cmd: str = ""  # command that prints the Console API key (or set STEWARD_ANTHROPIC_API_KEY)
     api_max_usd_per_review: float = 2.0  # per-review cap on API billing (split across stages)
-    api_monthly_cap_usd: float = 90.0  # prr stops API-billed reviews at this month-to-date estimate
+    api_monthly_cap_usd: float = 90.0  # steward stops API-billed reviews at this month-to-date estimate
     managed_source: str = "upload"  # upload the sanitized checkout (no token in the sandbox) | github (checkout)
     github_token_cmd: str = ""  # managed_source = github + private repo: prints a fine-grained READ-ONLY token
-    verify: bool = True  # run prr's verifier on code-review findings too
+    verify: bool = True  # run steward's verifier on code-review findings too
     # --- watcher ---
     watch_mode: str = "notify"  # notify | auto
     watch_repos: list[str] = field(default_factory=list)  # owners or owner/repo; empty = all
@@ -141,12 +141,12 @@ class Config:
                 else:
                     values[k] = v
         for fld in dataclasses.fields(cls):
-            key = "PRR_" + fld.name.upper()
+            key = "STEWARD_" + fld.name.upper()
             if key in env:
                 values[fld.name] = env[key]
         for name, value in values.items():
             if not hasattr(cfg, name):
-                raise ValueError(f"unknown setting '{name}' in {f} or PRR_* environment")
+                raise ValueError(f"unknown setting '{name}' in {f} or STEWARD_* environment")
             setattr(cfg, name, _coerce(getattr(cls(), name), value, name))
         if cfg.watch_mode not in ("notify", "auto"):
             raise ValueError("watch_mode must be 'notify' or 'auto'")
@@ -188,8 +188,8 @@ def _coerce(default: object, value: object, name: str) -> object:
 
 
 EXAMPLE_TOML = """\
-# ~/.config/prr/config.toml - every key is optional. PRR_<KEY> environment variables win
-# (for example PRR_MODEL=claude-opus-5-5 prr review 123).
+# ~/.config/steward/config.toml - every key is optional. STEWARD_<KEY> environment variables win
+# (for example STEWARD_MODEL=claude-opus-5-5 steward pr 123).
 
 [review]
 # model = "claude-sonnet-5-5"        # specialists
@@ -205,16 +205,16 @@ EXAMPLE_TOML = """\
 # keep_api_key = false               # true = billing=api may read its key from ANTHROPIC_API_KEY
 
 [engines]
-# engine = "prr"                      # prr | code-review | managed | agy
-# auto_engine = "prr"                 # what the watcher uses in auto mode (prr | code-review | managed | agy)
+# engine = "steward"                      # steward | code-review | managed | agy
+# auto_engine = "steward"                 # what the watcher uses in auto mode (steward | code-review | managed | agy)
 # agy_model = "gemini-4-neon-medium"  # specialists when engine = agy (see `agy models`)
 # agy_verifier_model = ""             # verifier when engine = agy; empty = same as agy_model
-# verify = true                       # also verify code-review findings with prr's verifier
+# verify = true                       # also verify code-review findings with steward's verifier
 
 [billing]
 # billing = "plan"                    # manual reviews: plan = your Claude login | api = Console API key
 # auto_billing = "api"                # watcher auto reviews (falls back to plan without an API key)
-# api_key_cmd = ""                   # a command that prints the key; or set PRR_ANTHROPIC_API_KEY
+# api_key_cmd = ""                   # a command that prints the key; or set STEWARD_ANTHROPIC_API_KEY
 # api_max_usd_per_review = 2.0
 # api_monthly_cap_usd = 90            # keep under the monthly spend limit set in the Console
 # managed_source = "upload"          # upload the sanitized checkout (default) | github (cloud checkout)
@@ -223,7 +223,7 @@ EXAMPLE_TOML = """\
 [watch]
 # watch_mode = "notify"              # notify (free) | auto (also reviews new PRs in watch_repos, capped)
 # watch_repos = ["my-org", "me/side-project"]   # empty = all repos
-# watch_ignore_authors = ["dependabot"]         # skipped by watch/auto (manual prr <PR> still reviews them)
+# watch_ignore_authors = ["dependabot"]         # skipped by watch/auto (manual steward <PR> still reviews them)
 # watch_include_assigned = false   # true = also PRs merely assigned to you
 # watch_gh_configs = ["~/.config/gh", "~/.config/gh/work"]   # search with each gh login (GH_CONFIG_DIR); empty = current
 # watch_interval = 600

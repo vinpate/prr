@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS done (key TEXT PRIMARY KEY, at TEXT);
 CREATE TABLE IF NOT EXISTS auto_queue (key TEXT PRIMARY KEY, queued_at TEXT);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
-MIGRATIONS = ["ALTER TABLE runs ADD COLUMN engine TEXT DEFAULT 'prr'", "ALTER TABLE runs ADD COLUMN billing TEXT DEFAULT 'plan'"]
+MIGRATIONS = ["ALTER TABLE runs ADD COLUMN engine TEXT DEFAULT 'steward'", "ALTER TABLE runs ADD COLUMN billing TEXT DEFAULT 'plan'"]
 
 
 def utc(dt: datetime) -> str:
@@ -54,7 +54,7 @@ class Store:
                 sum(1 for f in fs if f["severity"] == "important"), sum(1 for f in fs if f["severity"] == "nit"),
                 sum(1 for f in fs if f["severity"] == "pre_existing"), len(data["dropped"]),
                 data["cost_usd"], data["duration_ms"], data["model"], str(report),
-                data.get("engine", "prr"), data.get("billing", "plan"),
+                data.get("engine", "steward"), data.get("billing", "plan"),
             ),
         )
 

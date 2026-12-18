@@ -13,15 +13,15 @@ from dataclasses import dataclass, replace
 from importlib import resources
 from pathlib import Path
 
-from prr import billing as billing_mod
-from prr import gitops, report
-from prr.billing import Billing, BillingError
-from prr.config import Config, Paths
-from prr.github import GitHub, parse_target
-from prr.pipeline import Review, run_review
-from prr.runner import Runner, SdkRunner
-from prr.staging import Change, stage
-from prr.store import Store
+from steward import billing as billing_mod
+from steward import gitops, report
+from steward.billing import Billing, BillingError
+from steward.config import Config, Paths
+from steward.github import GitHub, parse_target
+from steward.pipeline import Review, run_review
+from steward.runner import Runner, SdkRunner
+from steward.staging import Change, stage
+from steward.store import Store
 
 
 class UserError(RuntimeError):
@@ -29,7 +29,7 @@ class UserError(RuntimeError):
 
 
 def log(msg: str) -> None:
-    print(f"prr: {msg}", file=sys.stderr)
+    print(f"steward: {msg}", file=sys.stderr)
 
 
 @dataclass(frozen=True)
@@ -71,14 +71,14 @@ def choose(cfg: Config, store: Store, opts: ReviewOptions) -> tuple[str, Billing
 
 def make_runner(engine: str, b: Billing, cfg: Config, store: Store) -> Runner:
     if engine == "agy":
-        from prr.agy import AgyRunner
+        from steward.agy import AgyRunner
 
         binary = shutil.which("agy")
         if not binary:
             raise UserError("agy CLI not found on PATH; install Antigravity CLI and run `agy login`")
         return AgyRunner(binary=binary, on_event=log)
     if engine == "managed":
-        from prr.managed import ManagedRunner
+        from steward.managed import ManagedRunner
 
         token = ""
         if cfg.managed_source == "github" and cfg.github_token_cmd:
@@ -91,7 +91,7 @@ def make_runner(engine: str, b: Billing, cfg: Config, store: Store) -> Runner:
 
 
 def default_rules_file() -> Path:
-    return Path(str(resources.files("prr").joinpath("REVIEW.default.md")))
+    return Path(str(resources.files("steward").joinpath("REVIEW.default.md")))
 
 
 @dataclass
@@ -173,9 +173,9 @@ def review_pr(target: str, cfg: Config, paths: Paths, gh: GitHub, runner: Runner
 
 def review_branch(cfg: Config, paths: Paths, runner: Runner | None, store: Store, *, opts: ReviewOptions,
                   base: str | None = None, cwd: Path | None = None) -> Outcome:
-    engine = opts.engine or ("prr" if cfg.engine == "managed" else cfg.engine)
+    engine = opts.engine or ("steward" if cfg.engine == "managed" else cfg.engine)
     if engine == "managed":
-        raise UserError("the managed engine reviews GitHub pull requests; for your branch use prr or code-review")
+        raise UserError("the managed engine reviews GitHub pull requests; for your branch use steward or code-review")
     engine, b = choose(cfg, store, replace(opts, engine=engine))
     cwd = cwd or Path.cwd()
     try:

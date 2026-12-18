@@ -1,7 +1,7 @@
-"""The real Claude Code binary (bundled with the SDK), driven by prr, talking to a scripted mock API.
+"""The real Claude Code binary (bundled with the SDK), driven by steward, talking to a scripted mock API.
 
 No credentials and no network: ANTHROPIC_BASE_URL points at tests/mock_api.py. These tests prove
-what the fakes cannot: the CLI accepts prr's options, reads inside the checkout work, reads that
+what the fakes cannot: the CLI accepts steward's options, reads inside the checkout work, reads that
 leave it are blocked (absolute paths, symlinks, ~), structured output round-trips, and nothing
 from outside the checkout ever reaches the model.
 """
@@ -18,8 +18,8 @@ from pathlib import Path
 
 import pytest
 
-from prr import cli, doctor, runner, schema
-from prr.runner import SdkRunner, StageSpec
+from steward import cli, doctor, runner, schema
+from steward.runner import SdkRunner, StageSpec
 from tests import mock_api
 from tests.conftest import pr_data
 
@@ -129,7 +129,7 @@ def test_cli_sends_a_message_before_its_first_model_request(clean_env, tmp_path)
 
 
 def test_full_review_through_the_real_cli(clean_env, remote, gh, capsys):
-    """prr review end to end: two specialists and the verifier are real Claude Code runs."""
+    """steward review end to end: two specialists and the verifier are real Claude Code runs."""
     stages: list[str] = []
 
     def script(body):
@@ -279,7 +279,7 @@ def test_git_bash_is_guarded_in_the_real_cli(clean_env, tmp_path):
 
 
 def test_code_review_engine_through_the_real_cli(clean_env, remote, gh, capsys):
-    """The bundled /code-review skill expands under prr's options; git works; prr's verifier runs after it."""
+    """The bundled /code-review skill expands under steward's options; git works; steward's verifier runs after it."""
     seen = {"skill": False}
 
     def script(body):

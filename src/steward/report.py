@@ -1,4 +1,4 @@
-"""Write the review as markdown (for people) and JSON (for prr post, stats and later tooling)."""
+"""Write the review as markdown (for people) and JSON (for steward post, stats and later tooling)."""
 
 from __future__ import annotations
 
@@ -6,11 +6,11 @@ import json
 import re
 from pathlib import Path
 
-from prr import __version__, gitops
-from prr.findings import SEVERITY_WORD, Dropped, Finding
-from prr.pipeline import Review
-from prr.staging import Change
-from prr.store import now
+from steward import __version__, gitops
+from steward.findings import SEVERITY_WORD, Dropped, Finding
+from steward.pipeline import Review
+from steward.staging import Change
+from steward.store import now
 
 REPORT_VERSION = 1
 
@@ -28,11 +28,11 @@ def base_name(ch: Change) -> str:
     return f"{gitops.slug(ch.repo)}-branch-{sha7}"
 
 
-def to_json(ch: Change, review: Review, model: str, engine: str = "prr", billing: str = "plan") -> dict:
+def to_json(ch: Change, review: Review, model: str, engine: str = "steward", billing: str = "plan") -> dict:
     """`model` is the configured finder model, used only when no stage recorded the model it ran on."""
     return {
         "version": REPORT_VERSION,
-        "prr": __version__,
+        "steward": __version__,
         "generated": now(),
         "model": next((s.model for s in review.stages if s.model), model),  # the first stage is a finder
         "engine": engine,
@@ -97,7 +97,7 @@ def to_markdown(data: dict) -> str:
         f"base: {ch['base']}",
         f"model: {data['model']}",
         f"reviewers: {', '.join(data['reviewers'])}",
-        f"engine: {data.get('engine', 'prr')}",
+        f"engine: {data.get('engine', 'steward')}",
         f"billing: {data.get('billing', 'plan')}",
         f"status: {data['status']}",
         f"cost_usd: {data['cost_usd']}  # estimate; on billing=plan this is usage, not a bill",
@@ -135,7 +135,7 @@ def body_of(md: str) -> str:
     return md.lstrip("\n")
 
 
-def write(reviews_dir: Path, ch: Change, review: Review, model: str, engine: str = "prr",
+def write(reviews_dir: Path, ch: Change, review: Review, model: str, engine: str = "steward",
           billing: str = "plan") -> tuple[Path, Path, dict]:
     data = to_json(ch, review, model, engine, billing)
     base = base_name(ch)  # with_suffix would cut "acme__next.js-1-abc" at its dot

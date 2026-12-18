@@ -9,7 +9,7 @@ import subprocess
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from prr.gitops import valid_repo
+from steward.gitops import valid_repo
 
 PR_FIELDS = "number,title,body,url,author,baseRefName,baseRefOid,headRefOid,isDraft,state,changedFiles,additions,deletions,labels"
 SEARCH_FIELDS = "repository,number,title,url,author,isDraft,updatedAt,labels"

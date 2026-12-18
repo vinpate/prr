@@ -231,7 +231,7 @@ def make_path_guard(root: Path, log: list[str], allow_git: bool = False) -> Call
                 "hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
                     "permissionDecision": "deny",
-                    "permissionDecisionReason": f"prr: {reason}",
+                    "permissionDecisionReason": f"steward: {reason}",
                 }
             }
         return {}

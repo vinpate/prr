@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from prr import runner
-from prr.runner import StageSpec
+from steward import runner
+from steward.runner import StageSpec
 
 
 def spec(tmp_path: Path, **over) -> StageSpec:

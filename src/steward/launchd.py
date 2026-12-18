@@ -1,4 +1,4 @@
-"""User LaunchAgent that runs `prr watch` every few minutes (macOS)."""
+"""User LaunchAgent that runs `steward watch` every few minutes (macOS)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-LABEL = "com.local.prr-watch"
+LABEL = "com.local.steward-watch"
 # launchd starts the job with none of the shell's variables. Without this one Claude Code looks for its
 # login in ~/.claude, and every auto review fails with "Not logged in".
 CARRIED_ENV = ("CLAUDE_CONFIG_DIR",)
@@ -20,9 +20,9 @@ def plist_path(home: Path) -> Path:
     return home / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 
 
-def prr_executable() -> str:
-    # keep the ~/.local/bin/prr link (not its target) so a reinstall does not break the job
-    return shutil.which("prr") or os.path.realpath(sys.argv[0])
+def steward_executable() -> str:
+    # keep the ~/.local/bin/steward link (not its target) so a reinstall does not break the job
+    return shutil.which("steward") or os.path.realpath(sys.argv[0])
 
 
 def stable_dir(tool_path: str) -> str:
@@ -33,7 +33,7 @@ def stable_dir(tool_path: str) -> str:
     return os.path.dirname(tool_path)
 
 
-def build(prr: str, home: Path, state: Path, interval: int, *, carry: Mapping[str, str] | None = None) -> dict:
+def build(steward: str, home: Path, state: Path, interval: int, *, carry: Mapping[str, str] | None = None) -> dict:
     """The job's plist. `carry` holds the variables of the installing shell that the job must see too."""
     path_dirs: list[str] = []
     for tool in ("gh", "git", "terminal-notifier", "agy"):
@@ -44,7 +44,7 @@ def build(prr: str, home: Path, state: Path, interval: int, *, carry: Mapping[st
     path = ":".join(dict.fromkeys(path_dirs))
     return {
         "Label": LABEL,
-        "ProgramArguments": [prr, "watch"],
+        "ProgramArguments": [steward, "watch"],
         "StartInterval": int(interval),
         "RunAtLoad": True,
         "ProcessType": "Background",
@@ -60,7 +60,7 @@ def install(home: Path, state: Path, interval: int, launchctl: str = "launchctl"
     p.parent.mkdir(parents=True, exist_ok=True)
     state.mkdir(parents=True, exist_ok=True)
     with p.open("wb") as fh:
-        plistlib.dump(build(prr_executable(), home, state, interval, carry=carry), fh)
+        plistlib.dump(build(steward_executable(), home, state, interval, carry=carry), fh)
     domain = f"gui/{os.getuid()}"
     subprocess.run([launchctl, "bootout", f"{domain}/{LABEL}"], capture_output=True, check=False)
     r = subprocess.run([launchctl, "bootstrap", domain, str(p)], capture_output=True, text=True, check=False)

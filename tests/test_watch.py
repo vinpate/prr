@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from prr import cli, launchd, notify
-from prr.config import Paths
+from steward import cli, launchd, notify
+from steward.config import Paths
 from tests.conftest import FakeGitHub
 
 
@@ -42,7 +42,7 @@ def wgh(env):
 
 
 def test_baseline_dedupe_new_and_inbox(env, wgh, capsys, monkeypatch):
-    monkeypatch.setenv("PRR_WATCH_INCLUDE_ASSIGNED", "true")
+    monkeypatch.setenv("STEWARD_WATCH_INCLUDE_ASSIGNED", "true")
     rc, out, _ = run(capsys, ["watch", "--dry-run"], wgh)
     assert rc == 0 and "first run: 1" in out and "waiting: 4" in out
     assert not (Paths.from_env().db).exists() or notes(env) == []
@@ -73,18 +73,18 @@ def test_baseline_dedupe_new_and_inbox(env, wgh, capsys, monkeypatch):
 
 
 def test_filters_and_reset(env, wgh, capsys, monkeypatch):
-    monkeypatch.setenv("PRR_WATCH_INCLUDE_ASSIGNED", "true")
-    monkeypatch.setenv("PRR_WATCH_REPOS", "acme")
+    monkeypatch.setenv("STEWARD_WATCH_INCLUDE_ASSIGNED", "true")
+    monkeypatch.setenv("STEWARD_WATCH_REPOS", "acme")
     _, out, _ = run(capsys, ["watch", "--dry-run"], wgh)
     assert "waiting: 3" in out
-    monkeypatch.setenv("PRR_WATCH_REPOS", "other/repo,acme/nothing")
+    monkeypatch.setenv("STEWARD_WATCH_REPOS", "other/repo,acme/nothing")
     _, out, _ = run(capsys, ["watch", "--dry-run"], wgh)
     assert "waiting: 1" in out
-    monkeypatch.delenv("PRR_WATCH_REPOS")
-    monkeypatch.setenv("PRR_WATCH_INCLUDE_ASSIGNED", "0")
+    monkeypatch.delenv("STEWARD_WATCH_REPOS")
+    monkeypatch.setenv("STEWARD_WATCH_INCLUDE_ASSIGNED", "0")
     _, out, _ = run(capsys, ["watch", "--dry-run"], wgh)
     assert "waiting: 2" in out
-    monkeypatch.delenv("PRR_WATCH_INCLUDE_ASSIGNED")
+    monkeypatch.delenv("STEWARD_WATCH_INCLUDE_ASSIGNED")
     run(capsys, ["watch"], wgh)
     run(capsys, ["watch", "--reset"], wgh)
     run(capsys, ["watch"], wgh)
@@ -131,10 +131,10 @@ def test_auto_mode_caps(env, wgh, capsys, monkeypatch):
             data = {"status": "ok", "findings": []}
         return Out()
 
-    monkeypatch.setattr("prr.app.review_pr", fake_review_pr)
-    monkeypatch.setenv("PRR_WATCH_MODE", "auto")
-    monkeypatch.setenv("PRR_WATCH_REPOS", "acme,other")
-    monkeypatch.setenv("PRR_AUTO_MAX_PER_RUN", "2")
+    monkeypatch.setattr("steward.app.review_pr", fake_review_pr)
+    monkeypatch.setenv("STEWARD_WATCH_MODE", "auto")
+    monkeypatch.setenv("STEWARD_WATCH_REPOS", "acme,other")
+    monkeypatch.setenv("STEWARD_AUTO_MAX_PER_RUN", "2")
     for n in (40, 41, 42):
         wgh.searches["review"].append(item("acme/mono", n, f"n{n}"))
         wgh.prs[("acme/mono", n)] = {"changedFiles": 3}
@@ -142,7 +142,7 @@ def test_auto_mode_caps(env, wgh, capsys, monkeypatch):
     run(capsys, ["watch"], wgh)
     assert calls == ["acme/mono#40", "acme/mono#41"]
     ready = [x for x in notes(env) if x.startswith("Review ready: acme/mono#40|")]
-    assert ready == ["Review ready: acme/mono#40|n40. No issues found. Saved locally: prr show acme/mono#40.|"
+    assert ready == ["Review ready: acme/mono#40|n40. No issues found. Saved locally: steward show acme/mono#40.|"
                      "https://github.com/acme/mono/pull/40"]
     assert not any(x.startswith("PR review requested:") for x in notes(env))  # auto mode: outcomes only
     log = (Paths.from_env().state / "watch.log").read_text()
@@ -172,10 +172,10 @@ def test_queue_inbox_requeues_without_duplicate_new_notifications(env, wgh, caps
             data = {"status": "ok", "findings": []}
         return Out()
 
-    monkeypatch.setattr("prr.app.review_pr", fake_review_pr)
-    monkeypatch.setenv("PRR_WATCH_MODE", "auto")
-    monkeypatch.setenv("PRR_WATCH_REPOS", "acme,other")
-    monkeypatch.setenv("PRR_AUTO_MAX_PER_RUN", "1")
+    monkeypatch.setattr("steward.app.review_pr", fake_review_pr)
+    monkeypatch.setenv("STEWARD_WATCH_MODE", "auto")
+    monkeypatch.setenv("STEWARD_WATCH_REPOS", "acme,other")
+    monkeypatch.setenv("STEWARD_AUTO_MAX_PER_RUN", "1")
     wgh.prs[("acme/mono", 7)] = {"changedFiles": 2}
     wgh.prs[("other/repo", 3)] = {"changedFiles": 2}
 
@@ -201,13 +201,13 @@ def test_launchd_path_survives_tool_upgrades():
 
 
 def test_launchd_plist_and_install(env, tmp_path, monkeypatch):
-    d = launchd.build("/Users/me/.local/bin/prr", Path("/Users/me"), Path("/Users/me/.local/state/prr"), 600)
+    d = launchd.build("/Users/me/.local/bin/steward", Path("/Users/me"), Path("/Users/me/.local/state/steward"), 600)
     raw = plistlib.dumps(d)
     back = plistlib.loads(raw)
-    assert back["Label"] == "com.local.prr-watch" and back["ProgramArguments"] == ["/Users/me/.local/bin/prr", "watch"]
+    assert back["Label"] == "com.local.steward-watch" and back["ProgramArguments"] == ["/Users/me/.local/bin/steward", "watch"]
     assert back["StartInterval"] == 600 and back["RunAtLoad"] is True
     assert "/opt/homebrew/bin" in back["EnvironmentVariables"]["PATH"]
-    carried = launchd.build("prr", Path("/Users/me"), Path("/s"), 600, carry={"CLAUDE_CONFIG_DIR": "/Users/me/.config/claude"})
+    carried = launchd.build("steward", Path("/Users/me"), Path("/s"), 600, carry={"CLAUDE_CONFIG_DIR": "/Users/me/.config/claude"})
     assert carried["EnvironmentVariables"]["CLAUDE_CONFIG_DIR"] == "/Users/me/.config/claude"  # else "Not logged in"
     calls = tmp_path / "launchctl.calls"
     stub = tmp_path / "launchctl"
@@ -245,7 +245,7 @@ def test_notification_backends(tmp_path, monkeypatch):
 
 def test_notify_cmd_and_test_notification(env, capsys):
     rc, out, _ = run(capsys, ["watch", "--test-notification"], FakeGitHub())
-    assert rc == 0 and "notify_cmd" in out and "prr test|" in notes(env)[0]
+    assert rc == 0 and "notify_cmd" in out and "steward test|" in notes(env)[0]
 
 
 def test_watch_install_cli(env, tmp_path, monkeypatch, capsys):
@@ -285,9 +285,9 @@ def test_re_request_notifies_again(env, wgh, capsys):
 
 
 def test_watch_searches_every_gh_login(env, capsys):
-    from prr import watch
-    from prr.config import Config
-    from prr.store import Store
+    from steward import watch
+    from steward.config import Config
+    from steward.store import Store
 
     personal, work = FakeGitHub(config_dir="/gh/personal"), FakeGitHub(config_dir="/gh/work")
     personal.searches["review"] = [item("me/side", 1, "Side")]
@@ -307,14 +307,14 @@ def test_watch_searches_every_gh_login(env, capsys):
 
 
 def test_github_login_folder_reaches_gh(monkeypatch):
-    from prr.github import GitHub
+    from steward.github import GitHub
     seen = {}
 
     def fake_run(cmd, **kw):
         seen.update(kw.get("env") or {})
         return type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
-    monkeypatch.setattr("prr.github.subprocess.run", fake_run)
+    monkeypatch.setattr("steward.github.subprocess.run", fake_run)
     GitHub().for_config("/gh/work").auth_ok()
     assert seen.get("GH_CONFIG_DIR") == "/gh/work"
 
@@ -332,12 +332,12 @@ def test_watch_skips_dependabot_by_default_but_manual_review_works(env, remote, 
     rc, out, _ = run(capsys, ["watch", "--dry-run"], wgh)
     assert rc == 0 and "waiting: 1" in out and "acme/mono#1" in out and "acme/mono#2" not in out
 
-    monkeypatch.setenv("PRR_WATCH_IGNORE_AUTHORS", "")
+    monkeypatch.setenv("STEWARD_WATCH_IGNORE_AUTHORS", "")
     rc, out, _ = run(capsys, ["watch", "--dry-run"], wgh)
     assert rc == 0 and "waiting: 4" in out
-    monkeypatch.delenv("PRR_WATCH_IGNORE_AUTHORS")
+    monkeypatch.delenv("STEWARD_WATCH_IGNORE_AUTHORS")
 
-    # manual prr review still reviews Dependabot PRs
+    # manual steward review still reviews Dependabot PRs
     gh.prs[("acme/mono", 7)]["author"] = {"login": "dependabot[bot]"}
     rc, out, err = run(capsys, ["acme/mono#7", "-q", "--light"], gh, runner=FakeRunner())
     assert rc == 0, err
@@ -345,16 +345,16 @@ def test_watch_skips_dependabot_by_default_but_manual_review_works(env, remote, 
 
 
 def test_auto_post_creates_pending_review_and_tolerates_post_errors(env, remote, gh, capsys, monkeypatch):
-    from prr.config import Config
+    from steward.config import Config
     from tests.conftest import FakeRunner
 
-    monkeypatch.setenv("PRR_AUTO_POST", "bogus")
+    monkeypatch.setenv("STEWARD_AUTO_POST", "bogus")
     with pytest.raises(ValueError, match="auto_post"):
         Config.load(Paths.from_env())
 
-    monkeypatch.setenv("PRR_WATCH_MODE", "auto")
-    monkeypatch.setenv("PRR_WATCH_REPOS", "acme")
-    monkeypatch.setenv("PRR_AUTO_POST", "pending")
+    monkeypatch.setenv("STEWARD_WATCH_MODE", "auto")
+    monkeypatch.setenv("STEWARD_WATCH_REPOS", "acme")
+    monkeypatch.setenv("STEWARD_AUTO_POST", "pending")
     gh.searches["review"] = []
     run(capsys, ["watch"], gh, runner=FakeRunner())  # baseline empty
 
@@ -384,7 +384,7 @@ def test_auto_post_creates_pending_review_and_tolerates_post_errors(env, remote,
 def test_auto_post_submit_private_scope_and_public_fallback(env, remote, gh, capsys, monkeypatch):
     import shutil
 
-    from prr.github import GhError
+    from steward.github import GhError
     from tests.conftest import FakeRunner, pr_data
 
     for repo in ("Quiet-Robot/cloud-platform", "Quiet-Robot/kip", "other/secret"):
@@ -396,11 +396,11 @@ def test_auto_post_submit_private_scope_and_public_fallback(env, remote, gh, cap
         )
 
     gh.private_repos = {"Quiet-Robot/cloud-platform", "other/secret"}
-    monkeypatch.setenv("PRR_WATCH_MODE", "auto")
-    monkeypatch.setenv("PRR_WATCH_REPOS", "Quiet-Robot,other")
-    monkeypatch.setenv("PRR_AUTO_POST", "submit")
-    monkeypatch.setenv("PRR_AUTO_SUBMIT_REPOS", "Quiet-Robot")
-    monkeypatch.setenv("PRR_AUTO_MAX_PER_RUN", "5")
+    monkeypatch.setenv("STEWARD_WATCH_MODE", "auto")
+    monkeypatch.setenv("STEWARD_WATCH_REPOS", "Quiet-Robot,other")
+    monkeypatch.setenv("STEWARD_AUTO_POST", "submit")
+    monkeypatch.setenv("STEWARD_AUTO_SUBMIT_REPOS", "Quiet-Robot")
+    monkeypatch.setenv("STEWARD_AUTO_MAX_PER_RUN", "5")
 
     gh.searches["review"] = []
     run(capsys, ["watch"], gh, runner=FakeRunner())  # baseline empty
@@ -461,10 +461,10 @@ def test_auto_post_submit_keeps_partial_reviews_private(env, remote, gh, capsys,
     gh.prs[(repo, 7)] = pr_data(remote["head"], remote["base"], url=f"https://github.com/{repo}/pull/7")
     gh.private_repos = {repo}
 
-    monkeypatch.setenv("PRR_WATCH_MODE", "auto")
-    monkeypatch.setenv("PRR_WATCH_REPOS", "Quiet-Robot")
-    monkeypatch.setenv("PRR_AUTO_POST", "submit")
-    monkeypatch.setenv("PRR_AUTO_SUBMIT_REPOS", "Quiet-Robot")
+    monkeypatch.setenv("STEWARD_WATCH_MODE", "auto")
+    monkeypatch.setenv("STEWARD_WATCH_REPOS", "Quiet-Robot")
+    monkeypatch.setenv("STEWARD_AUTO_POST", "submit")
+    monkeypatch.setenv("STEWARD_AUTO_SUBMIT_REPOS", "Quiet-Robot")
 
     gh.searches["review"] = []
     run(capsys, ["watch"], gh, runner=FakeRunner())  # baseline empty
@@ -501,9 +501,9 @@ def test_new_commits_after_my_review_are_re_reviewed(env, wgh, capsys, monkeypat
             data = {"status": "ok", "findings": []}
         return Out()
 
-    monkeypatch.setattr("prr.app.review_pr", fake_review_pr)
-    monkeypatch.setenv("PRR_WATCH_MODE", "auto")
-    monkeypatch.setenv("PRR_WATCH_REPOS", "acme")
+    monkeypatch.setattr("steward.app.review_pr", fake_review_pr)
+    monkeypatch.setenv("STEWARD_WATCH_MODE", "auto")
+    monkeypatch.setenv("STEWARD_WATCH_REPOS", "acme")
 
     wgh.searches["changes"] = [item("acme/mono", 7, "fix"), item("acme/mono", 8, "wip", draft=True)]
     wgh.prs[("acme/mono", 7)] = {"changedFiles": 2, "headRefOid": "b" * 40}
@@ -545,10 +545,10 @@ def test_re_requested_done_pr_stays_queued_past_the_cap(env, wgh, capsys, monkey
             data = {"status": "ok", "findings": []}
         return Out()
 
-    monkeypatch.setattr("prr.app.review_pr", fake_review_pr)
-    monkeypatch.setenv("PRR_WATCH_MODE", "auto")
-    monkeypatch.setenv("PRR_WATCH_REPOS", "acme")
-    monkeypatch.setenv("PRR_AUTO_MAX_PER_RUN", "1")
+    monkeypatch.setattr("steward.app.review_pr", fake_review_pr)
+    monkeypatch.setenv("STEWARD_WATCH_MODE", "auto")
+    monkeypatch.setenv("STEWARD_WATCH_REPOS", "acme")
+    monkeypatch.setenv("STEWARD_AUTO_MAX_PER_RUN", "1")
 
     for n in (40, 41):
         wgh.prs[("acme/mono", n)] = {"changedFiles": 2}

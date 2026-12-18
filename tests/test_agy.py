@@ -10,10 +10,10 @@ from pathlib import Path
 
 import pytest
 
-from prr import agy, app, gitops, launchd
-from prr.config import ENGINES, Config, Paths
-from prr.runner import StageSpec
-from prr.store import Store
+from steward import agy, app, gitops, launchd
+from steward.config import ENGINES, Config, Paths
+from steward.runner import StageSpec
+from steward.store import Store
 from tests.conftest import FakeRunner, run_cli
 
 
@@ -100,12 +100,12 @@ def test_agy_runner_happy_path_hooks_and_denials(tmp_path):
 import json, os, pathlib, sys
 pathlib.Path({str(capture)!r}).write_text(json.dumps({{
     "argv": sys.argv[1:],
-    "root": os.environ.get("PRR_AGY_ROOT"),
-    "sys_prompt": pathlib.Path(os.environ["PRR_AGY_SYSTEM_PROMPT_FILE"]).read_text(),
+    "root": os.environ.get("STEWARD_AGY_ROOT"),
+    "sys_prompt": pathlib.Path(os.environ["STEWARD_AGY_SYSTEM_PROMPT_FILE"]).read_text(),
     "safe_path": os.environ.get("PYTHONSAFEPATH"),
     "hooks_text": (pathlib.Path(os.getcwd()) / ".agents" / "hooks.json").read_text(),
 }}))
-with open(os.environ["PRR_AGY_DENIAL_LOG"], "a") as fh:
+with open(os.environ["STEWARD_AGY_DENIAL_LOG"], "a") as fh:
     fh.write("run_command: blocked\\n")
 print(json.dumps({{
     "conversation_id": "conv-123",
@@ -144,7 +144,7 @@ print(json.dumps({{
     assert any("Google subscription" in e for e in events)
 
     seen = json.loads(capture.read_text())
-    assert "-P -m prr.agy" in seen["hooks_text"]
+    assert "-P -m steward.agy" in seen["hooks_text"]
     assert seen["safe_path"] == "1"
     assert seen["root"] == os.path.realpath(root)
     assert "Be thorough." in seen["sys_prompt"]
@@ -185,8 +185,8 @@ def test_agy_runner_errors_timeout_and_missing_binary(tmp_path):
 # --------------------------------------------------------------------------- config, routing, CLI, sanitize, launchd
 def test_agy_config_and_routing(env, store, monkeypatch):
     assert "agy" in ENGINES
-    monkeypatch.setenv("PRR_AGY_MODEL", "gemini-4-carbon-high")
-    monkeypatch.setenv("PRR_AGY_VERIFIER_MODEL", "gemini-4-neon-high")
+    monkeypatch.setenv("STEWARD_AGY_MODEL", "gemini-4-carbon-high")
+    monkeypatch.setenv("STEWARD_AGY_VERIFIER_MODEL", "gemini-4-neon-high")
     cfg = Config.load(Paths.from_env())
     assert cfg.agy_model == "gemini-4-carbon-high"
     assert cfg.effective_agy_verifier_model == "gemini-4-neon-high"
@@ -201,10 +201,10 @@ def test_agy_config_and_routing(env, store, monkeypatch):
 
 
 def test_agy_end_to_end_cli_uses_agy_models(env, remote, gh, capsys, monkeypatch):
-    monkeypatch.setenv("PRR_MODEL", "opus")
-    monkeypatch.setenv("PRR_VERIFIER_MODEL", "fable")
-    monkeypatch.setenv("PRR_AGY_MODEL", "gemini-4-neon-medium")
-    monkeypatch.setenv("PRR_AGY_VERIFIER_MODEL", "gemini-4-neon-high")
+    monkeypatch.setenv("STEWARD_MODEL", "opus")
+    monkeypatch.setenv("STEWARD_VERIFIER_MODEL", "fable")
+    monkeypatch.setenv("STEWARD_AGY_MODEL", "gemini-4-neon-medium")
+    monkeypatch.setenv("STEWARD_AGY_VERIFIER_MODEL", "gemini-4-neon-high")
     fr = FakeRunner()
     rc, out, err = run_cli(capsys, ["acme/mono#7", "-q", "--light", "--engine", "agy"], fr, gh)
     assert rc == 0, err
@@ -244,12 +244,12 @@ def test_launchd_path_includes_agy(tmp_path, monkeypatch):
         return orig_which(name)
 
     monkeypatch.setattr("shutil.which", fake_which)
-    plist = launchd.build("/usr/local/bin/prr", tmp_path, tmp_path / "state", 600)
+    plist = launchd.build("/usr/local/bin/steward", tmp_path, tmp_path / "state", 600)
     assert str(fake_bin) in plist["EnvironmentVariables"]["PATH"].split(":")
 
 
 def test_doctor_agy_does_not_fail_without_claude_login(env, gh, monkeypatch, tmp_path):
-    from prr import doctor
+    from steward import doctor
 
     fake_agy = tmp_path / "agy"
     fake_agy.write_text("#!/bin/sh\n")
@@ -262,7 +262,7 @@ def test_doctor_agy_does_not_fail_without_claude_login(env, gh, monkeypatch, tmp
 
 
 def test_https_enforced_for_bare_clones_and_git_env(tmp_path, monkeypatch):
-    monkeypatch.delenv("PRR_REMOTE_BASE", raising=False)
+    monkeypatch.delenv("STEWARD_REMOTE_BASE", raising=False)
     env = gitops.git_env()
     assert env["GIT_CONFIG_KEY_2"] == "url.https://github.com/.insteadOf"
     assert env["GIT_CONFIG_VALUE_2"] == "git@github.com:"

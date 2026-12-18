@@ -1,11 +1,11 @@
-# prr - install and maintenance. Needs uv: https://docs.astral.sh/uv/getting-started/installation/
-SKILL_DIR ?= $(or $(CLAUDE_CONFIG_DIR),$(HOME)/.claude)/skills/prr
+# steward - install and maintenance. Needs uv: https://docs.astral.sh/uv/getting-started/installation/
+SKILL_DIR ?= $(or $(CLAUDE_CONFIG_DIR),$(HOME)/.claude)/skills/steward
 
 .PHONY: help install uninstall skill doctor smoke watch-install watch-uninstall test test-fast lint dev
 
 help:
-	@echo "make install          install the prr command (editable: edits here apply at once)"
-	@echo "make skill            add the /prr command to Claude Code"
+	@echo "make install          install the steward command (editable: edits here apply at once)"
+	@echo "make skill            add the /steward command to Claude Code"
 	@echo "make doctor           check the setup;  make smoke  also makes one tiny real Claude call"
 	@echo "make watch-install    notify you about PRs that need your review (macOS launchd, every 10 min)"
 	@echo "make watch-uninstall  stop that"
@@ -16,30 +16,30 @@ help:
 
 install:
 	uv tool install --force --editable .
-	@command -v prr >/dev/null || echo "note: add $$(uv tool dir --bin) to your PATH (or run: uv tool update-shell)"
+	@command -v steward >/dev/null || echo "note: add $$(uv tool dir --bin) to your PATH (or run: uv tool update-shell)"
 	@echo "installed. Next: make doctor && make smoke"
 
 skill:
 	@mkdir -p "$(SKILL_DIR)"
 	@ln -sfn "$(CURDIR)/skill/SKILL.md" "$(SKILL_DIR)/SKILL.md"
-	@echo "added /prr to Claude Code ($(SKILL_DIR))"
+	@echo "added /steward to Claude Code ($(SKILL_DIR))"
 
 uninstall: watch-uninstall
-	-uv tool uninstall prr
+	-uv tool uninstall steward
 	@rm -rf "$(SKILL_DIR)"
-	@echo "removed. Kept: ~/.config/prr, ~/.local/share/prr (reports), ~/.local/state/prr"
+	@echo "removed. Kept: ~/.config/steward, ~/.local/share/steward (reports), ~/.local/state/steward"
 
 doctor:
-	prr doctor
+	steward doctor
 
 smoke:
-	prr doctor --smoke
+	steward doctor --smoke
 
 watch-install:
-	prr watch install
+	steward watch install
 
 watch-uninstall:
-	-@command -v prr >/dev/null && prr watch uninstall || true
+	-@command -v steward >/dev/null && steward watch uninstall || true
 
 dev:
 	uv sync

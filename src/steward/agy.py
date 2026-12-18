@@ -2,9 +2,9 @@
 
 Safety model for each stage:
 - gitops.sanitize() deletes any .agents/, .agent/, _agents/, _agent/, .gemini/ and GEMINI.md from the checkout.
-- AgyRunner installs a prr-owned .agents/hooks.json in the throwaway checkout:
+- AgyRunner installs a steward-owned .agents/hooks.json in the throwaway checkout:
   - PreToolUse ("*") allows only `finish` (structured output) and read-only file tools strictly inside
-    PRR_AGY_ROOT (rejecting ~, outside paths, symlink escapes and .agents/), denying everything else.
+    STEWARD_AGY_ROOT (rejecting ~, outside paths, symlink escapes and .agents/), denying everything else.
   - SessionStart injects spec.system_prompt as a systemMessage from a per-stage temp file.
 - --disable-slash-commands prevents PR text from expanding slash commands or skills.
 """
@@ -25,7 +25,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from prr.runner import StageResult, StageSpec
+from steward.runner import StageResult, StageSpec
 
 ALLOWED_READ_TOOLS = frozenset({"read_file"})
 PATH_ARG_KEYS = ("Path", "AbsolutePath", "File", "file_path", "path")
@@ -186,15 +186,15 @@ class AgyRunner:
         agents_dir.mkdir(exist_ok=True)
         py = shlex.quote(sys.executable)
         hooks = {
-            "prr-guard": {
+            "steward-guard": {
                 "PreToolUse": [
                     {
                         "matcher": "*",
-                        "hooks": [{"type": "command", "command": f"{py} -P -m prr.agy --hook pre-tool-use"}],
+                        "hooks": [{"type": "command", "command": f"{py} -P -m steward.agy --hook pre-tool-use"}],
                     }
                 ],
                 "SessionStart": [
-                    {"type": "command", "command": f"{py} -P -m prr.agy --hook session-start"}
+                    {"type": "command", "command": f"{py} -P -m steward.agy --hook session-start"}
                 ],
             }
         }
@@ -216,7 +216,7 @@ class AgyRunner:
         res = StageResult(name=spec.name, ok=False, model=spec.model)
         t0 = time.monotonic()
 
-        with tempfile.TemporaryDirectory(prefix="prr-agy-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="steward-agy-") as tmp:
             tmp_dir = Path(tmp)
             sys_prompt_path = tmp_dir / "system_prompt.txt"
             sys_prompt_path.write_text(spec.system_prompt + _AGY_SYSTEM_NOTE)
@@ -229,9 +229,9 @@ class AgyRunner:
             argv = _build_argv(self.binary, spec, schema_path)
             env = dict(os.environ)
             env["PYTHONSAFEPATH"] = "1"
-            env["PRR_AGY_ROOT"] = os.path.realpath(spec.cwd)
-            env["PRR_AGY_DENIAL_LOG"] = str(denial_path)
-            env["PRR_AGY_SYSTEM_PROMPT_FILE"] = str(sys_prompt_path)
+            env["STEWARD_AGY_ROOT"] = os.path.realpath(spec.cwd)
+            env["STEWARD_AGY_DENIAL_LOG"] = str(denial_path)
+            env["STEWARD_AGY_SYSTEM_PROMPT_FILE"] = str(sys_prompt_path)
 
             try:
                 proc = await asyncio.create_subprocess_exec(
@@ -286,29 +286,29 @@ def hook_main(kind: str) -> int:
         payload = {}
 
     if kind == "pre-tool-use":
-        ok, reason = evaluate_pre_tool_use(payload, os.environ.get("PRR_AGY_ROOT", ""))
+        ok, reason = evaluate_pre_tool_use(payload, os.environ.get("STEWARD_AGY_ROOT", ""))
         if ok:
             print(json.dumps({"decision": "allow"}))
             return 0
-        denial_log = os.environ.get("PRR_AGY_DENIAL_LOG", "")
+        denial_log = os.environ.get("STEWARD_AGY_DENIAL_LOG", "")
         if denial_log:
             tc = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
             tool = str(tc.get("name") or "")
             args = tc.get("args") or {}
             with Path(denial_log).open("a") as fh:
                 fh.write(f"{tool}: {reason}: {str(args)[:160]}\n")
-        print(json.dumps({"decision": "deny", "reason": f"prr: {reason}"}))
+        print(json.dumps({"decision": "deny", "reason": f"steward: {reason}"}))
         return 0
 
     if kind == "session-start":
-        print(json.dumps(session_start_output(os.environ.get("PRR_AGY_SYSTEM_PROMPT_FILE", ""))))
+        print(json.dumps(session_start_output(os.environ.get("STEWARD_AGY_SYSTEM_PROMPT_FILE", ""))))
         return 0
 
     return 2
 
 
 def _cli() -> int:
-    ap = argparse.ArgumentParser(prog="python -m prr.agy")
+    ap = argparse.ArgumentParser(prog="python -m steward.agy")
     ap.add_argument("--hook", required=True, choices=["pre-tool-use", "session-start"])
     return hook_main(ap.parse_args().hook)
 

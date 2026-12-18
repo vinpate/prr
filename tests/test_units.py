@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from prr import agents, diffparse, findings, schema
-from prr.config import Config, Paths
-from prr.findings import Finding
-from prr.schema import Candidate, Verdict
-from prr.staging import Change, Rule, area_of
+from steward import agents, diffparse, findings, schema
+from steward.config import Config, Paths
+from steward.findings import Finding
+from steward.schema import Candidate, Verdict
+from steward.staging import Change, Rule, area_of
 
 DIFF = """diff --git a/a.py b/a.py
 index 1..2 100644
@@ -230,21 +230,21 @@ def test_config_layers(tmp_path, monkeypatch):
     paths = Paths(tmp_path / "c", tmp_path / "s", tmp_path / "d", tmp_path / "k")
     paths.ensure()
     (paths.config / "config.toml").write_text('[review]\nmodel = "m1"\nlight_lines = 5\n[watch]\nwatch_repos = ["acme"]\n')
-    cfg = Config.load(paths, env={"PRR_LIGHT_LINES": "7", "PRR_KEEP_API_KEY": "yes"})
+    cfg = Config.load(paths, env={"STEWARD_LIGHT_LINES": "7", "STEWARD_KEEP_API_KEY": "yes"})
     assert cfg.model == "m1" and cfg.light_lines == 7 and cfg.keep_api_key is True and cfg.watch_repos == ["acme"]
-    assert Config.load(paths, env={"PRR_WATCH_REPOS": "a, b/c"}).watch_repos == ["a", "b/c"]
-    cfg = Config.load(paths, env={"PRR_EFFORT": "high", "PRR_VERIFIER_EFFORT": "max"})
+    assert Config.load(paths, env={"STEWARD_WATCH_REPOS": "a, b/c"}).watch_repos == ["a", "b/c"]
+    cfg = Config.load(paths, env={"STEWARD_EFFORT": "high", "STEWARD_VERIFIER_EFFORT": "max"})
     assert (cfg.effort, cfg.effective_verifier_effort) == ("high", "max")
-    assert Config.load(paths, env={"PRR_EFFORT": "xhigh"}).effective_verifier_effort == "xhigh"
+    assert Config.load(paths, env={"STEWARD_EFFORT": "xhigh"}).effective_verifier_effort == "xhigh"
     with pytest.raises(ValueError):  # a typo would otherwise fail every stage at run time
-        Config.load(paths, env={"PRR_EFFORT": "hihg"})
+        Config.load(paths, env={"STEWARD_EFFORT": "hihg"})
     (paths.config / "config.toml").write_text("nonsense = 1\n")
     with pytest.raises(ValueError):
         Config.load(paths, env={})
 
 
 def test_sanitize_ignores_case(tmp_path):
-    from prr import gitops
+    from steward import gitops
     (tmp_path / ".Claude").mkdir()
     (tmp_path / ".Claude" / "settings.json").write_text("{}")
     (tmp_path / "sub").mkdir()
@@ -256,7 +256,7 @@ def test_sanitize_ignores_case(tmp_path):
 
 
 def test_report_name_keeps_dots(tmp_path):
-    from prr import report
+    from steward import report
     ch = Change(mode="pr", repo="vercel/next.js", number=1, head="a" * 40, base="b" * 40, merge_base="b" * 40,
                 wt=tmp_path, label="vercel/next.js#1", url="")
     data = {"reviewers": [], "selection_reasons": []}
@@ -269,13 +269,13 @@ def test_report_name_keeps_dots(tmp_path):
 
 def test_auto_mode_needs_watch_repos(env):
     with pytest.raises(ValueError, match="watch_repos"):
-        Config.load(Paths.from_env(), env={"PRR_WATCH_MODE": "auto"})
-    assert Config.load(Paths.from_env(), env={"PRR_WATCH_MODE": "auto", "PRR_WATCH_REPOS": "acme"}).watch_repos == ["acme"]
+        Config.load(Paths.from_env(), env={"STEWARD_WATCH_MODE": "auto"})
+    assert Config.load(Paths.from_env(), env={"STEWARD_WATCH_MODE": "auto", "STEWARD_WATCH_REPOS": "acme"}).watch_repos == ["acme"]
 
 
 def test_blocking_verdict_config(env):
     with pytest.raises(ValueError, match="blocking_verdict"):
-        Config.load(Paths.from_env(), env={"PRR_BLOCKING_VERDICT": "block"})
+        Config.load(Paths.from_env(), env={"STEWARD_BLOCKING_VERDICT": "block"})
     assert Config(blocking_verdict="comment").blocking_event == "COMMENT"
     assert Config(blocking_verdict="request_changes").blocking_event == "REQUEST_CHANGES"
 
@@ -283,14 +283,14 @@ def test_blocking_verdict_config(env):
 def test_open_review_commit_tracks_latest_unresolved_review(monkeypatch):
     import json
 
-    from prr.github import GitHub
+    from steward.github import GitHub
 
     payloads: list[list[dict]] = []
 
     def fake_run(cmd, **kw):
         return type("P", (), {"returncode": 0, "stdout": json.dumps(payloads.pop(0)), "stderr": ""})()
 
-    monkeypatch.setattr("prr.github.subprocess.run", fake_run)
+    monkeypatch.setattr("steward.github.subprocess.run", fake_run)
     payloads.append([
         {"user": {"login": "me"}, "state": "COMMENTED", "commit_id": "c1"},
         {"user": {"login": "other"}, "state": "APPROVED", "commit_id": "c9"},

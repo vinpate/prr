@@ -1,7 +1,7 @@
 # Generic review rules (fallback)
 
 Used only when a repository has no `REVIEW.md` of its own. Put your personal, all-repos rules
-in `~/.config/prr/REVIEW.md`. A repo's own `REVIEW.md` always wins.
+in `~/.config/steward/REVIEW.md`. A repo's own `REVIEW.md` always wins.
 
 ## What is Important (blocking)
 - Wrong behaviour on a realistic path, data loss, crashes, broken contracts that other packages rely on.

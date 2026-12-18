@@ -12,11 +12,11 @@ from dataclasses import dataclass, field
 
 from pydantic import ValidationError
 
-from prr import agents, findings, schema
-from prr.config import Config
-from prr.findings import Dropped, Finding
-from prr.runner import Runner, StageResult, StageSpec
-from prr.staging import Change, rules_text
+from steward import agents, findings, schema
+from steward.config import Config
+from steward.findings import Dropped, Finding
+from steward.runner import Runner, StageResult, StageSpec
+from steward.staging import Change, rules_text
 
 VERIFY_CHUNK = 8
 
@@ -100,10 +100,10 @@ async def run_review(
     only: list[str] | None = None,
     model: str | None = None,
     log: Callable[[str], None] = lambda s: None,
-    engine: str = "prr",
+    engine: str = "steward",
     budget_usd: float | None = None,
 ) -> Review:
-    """engine prr/managed: prr's specialists (the runner decides where they run); code-review: Claude Code's
+    """engine steward/managed: steward's specialists (the runner decides where they run); code-review: Claude Code's
     bundled /code-review as the finder. Both then go through the same verifier and deterministic merge."""
     if engine == "code-review":
         sel = agents.Selection(["code-review"], ["Claude Code's bundled /code-review (high effort)"])

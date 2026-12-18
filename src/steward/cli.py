@@ -1,4 +1,4 @@
-"""Command line: prr review | branch | post | show | inbox | watch | stats | doctor | config."""
+"""Command line: steward pr | branch | post | show | inbox | watch | stats | doctor | config."""
 
 from __future__ import annotations
 
@@ -12,15 +12,15 @@ import sys
 import tempfile
 from pathlib import Path
 
-from prr import __version__, app, doctor, launchd, post, report, watch
-from prr import billing as billing_mod
-from prr.config import BILLINGS, ENGINES, EXAMPLE_TOML, Config, Paths
-from prr.github import GhError, GitHub
-from prr.gitops import GitError
-from prr.runner import Runner
-from prr.store import Store, now
+from steward import __version__, app, doctor, launchd, post, report, watch
+from steward import billing as billing_mod
+from steward.config import BILLINGS, ENGINES, EXAMPLE_TOML, Config, Paths
+from steward.github import GhError, GitHub
+from steward.gitops import GitError
+from steward.runner import Runner
+from steward.store import Store, now
 
-COMMANDS = {"review", "branch", "post", "show", "inbox", "watch", "stats", "doctor", "config", "managed", "version", "-h", "--help"}
+COMMANDS = {"pr", "PR", "review", "branch", "post", "show", "inbox", "watch", "stats", "doctor", "config", "managed", "version", "-h", "--help"}
 
 
 def _review_opts(p: argparse.ArgumentParser) -> None:
@@ -29,7 +29,7 @@ def _review_opts(p: argparse.ArgumentParser) -> None:
     g.add_argument("--deep", action="store_const", dest="depth", const="deep", help="all four reviewers")
     g.add_argument("--agents", help="comma list from: correctness,security,tests,architecture")
     p.add_argument("--model", help="model for every stage (default from config)")
-    p.add_argument("--engine", choices=list(ENGINES), help="prr | code-review | managed | agy (default from config)")
+    p.add_argument("--engine", choices=list(ENGINES), help="steward | code-review | managed | agy (default from config)")
     p.add_argument("--billing", choices=list(BILLINGS), help="plan = your Claude login | api = Console API key")
     p.add_argument("-q", "--quiet", action="store_true", help="print only the final REPORT: line")
     p.add_argument("--keep", action="store_true", help="keep the temporary checkout for debugging")
@@ -37,9 +37,10 @@ def _review_opts(p: argparse.ArgumentParser) -> None:
 
 
 def parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="prr", description="Local, read-only, multi-agent PR review.")
+    ap = argparse.ArgumentParser(prog="steward", description="Local, read-only, multi-agent PR review.")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    r = sub.add_parser("review", help="review a pull request (also: prr <PR>)")
+    r = sub.add_parser("pr", aliases=["PR", "review"], help="review a pull request (also: steward <PR>)")
+    r.set_defaults(cmd="review")
     r.add_argument("target", help="123 | owner/repo#123 | https://github.com/o/r/pull/123")
     r.add_argument("-R", "--repo", help="owner/repo when the target is only a number")
     r.add_argument("--post", choices=["pending", "submit", "comment"], help="post after the review (default: do not post)")
@@ -59,7 +60,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("target")
     s.add_argument("-R", "--repo")
     s.add_argument("--json", action="store_true")
-    i = sub.add_parser("inbox", help="PRs waiting for you (found by prr watch)")
+    i = sub.add_parser("inbox", help="PRs waiting for you (found by steward watch)")
     i.add_argument("action", nargs="?", choices=["clear"])
     w = sub.add_parser("watch", help="check GitHub once and notify about new review requests")
     w.add_argument("action", nargs="?", choices=["install", "uninstall"], help="schedule or unschedule it with launchd")
@@ -76,7 +77,7 @@ def parser() -> argparse.ArgumentParser:
     c = sub.add_parser("config", help="print the effective settings")
     c.add_argument("--init", action="store_true", help="write a commented config.toml if there is none")
     m = sub.add_parser("managed", help="managed engine upkeep")
-    m.add_argument("action", choices=["cleanup"], help="archive the cloud agents prr created")
+    m.add_argument("action", choices=["cleanup"], help="archive the cloud agents steward created")
     sub.add_parser("version")
     return ap
 
@@ -179,31 +180,31 @@ def _load_saved(paths: Paths, gh: GitHub, target: str, repo_flag: str | None) ->
     repo, num = app.resolve_target(target, repo_flag, gh)
     f = report.latest_for(paths.reviews, repo, num)
     if not f:
-        raise app.UserError(f"no saved review for {repo}#{num}; run: prr review {repo}#{num}")
+        raise app.UserError(f"no saved review for {repo}#{num}; run: steward pr {repo}#{num}")
     return json.loads(f.read_text())
 
 
 def main(argv: list[str] | None = None, *, runner: Runner | None = None, gh: GitHub | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] not in COMMANDS:
-        argv = ["review", *argv]  # prr 123 == prr review 123
+        argv = ["review", *argv]  # steward 123 == steward pr 123
     args = parser().parse_args(argv)
     paths = Paths.from_env()
     paths.ensure()
     try:
         cfg = Config.load(paths)
     except (ValueError, OSError) as e:
-        print(f"prr: error: bad config: {e}", file=sys.stderr)
+        print(f"steward: error: bad config: {e}", file=sys.stderr)
         return 2
     gh = gh or GitHub()
     store = Store(paths.db)
     try:
         return _dispatch(args, cfg, paths, gh, store, runner)
     except (app.UserError, GhError, GitError) as e:
-        print(f"prr: error: {e}", file=sys.stderr)
+        print(f"steward: error: {e}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print("prr: interrupted", file=sys.stderr)
+        print("steward: interrupted", file=sys.stderr)
         return 130
     finally:
         store.close()
@@ -211,7 +212,7 @@ def main(argv: list[str] | None = None, *, runner: Runner | None = None, gh: Git
 
 def _dispatch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, store: Store, runner: Runner | None) -> int:
     if args.cmd == "version":
-        print(f"prr {__version__}")
+        print(f"steward {__version__}")
         return 0
     if args.cmd == "config":
         f = paths.config / "config.toml"
@@ -235,7 +236,7 @@ def _dispatch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, s
             print(report.body_of(out.md.read_text()))
         rc = 0
         if out.review.status == "failed":
-            app.log("the review failed (usage limit or spend cap reached? run: prr doctor). Details in the report.")
+            app.log("the review failed (usage limit or spend cap reached? run: steward doctor). Details in the report.")
             rc = 1
         elif args.cmd == "review" and args.post:
             rc = _post(out.data, gh, args.post, args.yes, cfg.blocking_event)
@@ -254,11 +255,11 @@ def _dispatch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, s
             return 0
         rows = store.inbox()
         if not rows:
-            print("inbox is empty" + ("" if store.get("baselined") else " (is the watcher running? prr watch install)"))
+            print("inbox is empty" + ("" if store.get("baselined") else " (is the watcher running? steward watch install)"))
             return 0
         for key, reason, title, url, _ in rows:
             print(f"{key:<34} {'[' + reason + ']':<19} {title}\n    {url}")
-        print("\nreview one with:  prr review owner/repo#N")
+        print("\nreview one with:  steward pr owner/repo#N")
         return 0
     if args.cmd == "watch":
         return _watch(args, cfg, paths, gh, store, runner)
@@ -274,7 +275,7 @@ def _dispatch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, s
                 print(f"  {row['engine']:<24} {row['reviews']:>4} review(s)  avg ${row['avg_usd']:.3f}  total ${row['total_usd']:.2f}")
         spent = billing_mod.month_to_date(store)
         cap = f" of your ${cfg.api_monthly_cap_usd:.2f} api_monthly_cap_usd" if cfg.api_monthly_cap_usd > 0 else ""
-        print(f"API credits spent by prr this month (estimate): ${spent:.2f}{cap}")
+        print(f"API credits spent by steward this month (estimate): ${spent:.2f}{cap}")
         return 0
     if args.cmd == "doctor":
         return doctor.run(cfg, paths, gh, args.smoke, runner, engine=args.engine)
@@ -284,7 +285,7 @@ def _dispatch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, s
 
 
 def _managed_cleanup(cfg: Config, store: Store) -> int:
-    from prr.managed import ManagedRunner
+    from steward.managed import ManagedRunner
 
     b = billing_mod.resolve(cfg, store, "api")
     n = asyncio.run(ManagedRunner(b.api_key, store).cleanup())
@@ -295,18 +296,18 @@ def _managed_cleanup(cfg: Config, store: Store) -> int:
 def _watch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, store: Store, runner: Runner | None) -> int:
     if args.action == "install":
         if not shutil.which("launchctl"):
-            raise app.UserError("prr watch install needs macOS (launchd)")
+            raise app.UserError("steward watch install needs macOS (launchd)")
         carry = {k: os.environ[k] for k in launchd.CARRIED_ENV if os.environ.get(k)}
         p = launchd.install(Path.home(), paths.state, args.interval or cfg.watch_interval, carry=carry)
         print(f"scheduled every {args.interval or cfg.watch_interval}s: {p}")
         print("The first run records what is already waiting (one summary notification); then one per new PR.")
-        print("Test it: prr watch --test-notification    Queue: prr inbox")
+        print("Test it: steward watch --test-notification    Queue: steward inbox")
         return 0
     if args.action == "uninstall":
         print("unscheduled" if launchd.uninstall(Path.home()) else "was not scheduled")
         return 0
     if args.test_notification:
-        d = watch.notify("prr test", "Notifications work. A new review request looks like this.",
+        d = watch.notify("steward test", "Notifications work. A new review request looks like this.",
                          "https://github.com/pulls/review-requested", cfg.notify_cmd)
         if d.error:
             print(f"notification problem: {d.error}", file=sys.stderr)
@@ -348,7 +349,7 @@ def _watch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, stor
             return False, f"{type(e).__name__}: {e}"
         if out.review.status == "failed":
             return False, f"the review failed; report: {out.md}"
-        where = f"saved locally: prr show {w.key}"
+        where = f"saved locally: steward show {w.key}"
         if cfg.auto_post:
             try:
                 visibility = "unknown"
@@ -371,7 +372,7 @@ def _watch(args: argparse.Namespace, cfg: Config, paths: Paths, gh: GitHub, stor
                 where = _posted_where(out.data, mode)
             except (app.UserError, GhError) as e:
                 wlog(f"auto: could not post {w.key}: {e}")
-                where = f"not posted: prr post {w.key}"
+                where = f"not posted: steward post {w.key}"
         return True, f"{post.summary_line(out.data)} {where[:1].upper()}{where[1:]}."
 
     if args.dry_run:

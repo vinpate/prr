@@ -10,10 +10,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from prr.config import Config
-from prr.github import GhError, GitHub
-from prr.notify import Delivery, notify
-from prr.store import Store
+from steward.config import Config
+from steward.github import GhError, GitHub
+from steward.notify import Delivery, notify
+from steward.store import Store
 
 _REPO_FROM_URL = re.compile(r"^https://[^/]+/([^/]+/[^/]+)/pull/\d+")
 UPDATED = "updated since my review"
@@ -183,7 +183,7 @@ def check(
     snap = look(cfg, store, accounts, log)
     if isinstance(snap, LoginNeeded):
         if store.once_per_day(f"gh-auth:{snap.config_dir}"):
-            ping("prr watch: GitHub login needed", f"Run: {snap.where}gh auth login")
+            ping("steward watch: GitHub login needed", f"Run: {snap.where}gh auth login")
         return 1
     if snap is None:
         return 1
@@ -198,7 +198,7 @@ def check(
             store.add_inbox(w.key, w.reason, w.title, w.url)
         store.put("baselined", "1")
         log(f"baseline: {len(current)} PR(s) already waiting")
-        ping("prr watch is running", f"{len(current)} PR(s) are waiting for you. You will be notified about new ones. List: prr inbox")
+        ping("steward watch is running", f"{len(current)} PR(s) are waiting for you. You will be notified about new ones. List: steward inbox")
         return 0
     for w in new:
         store.forget_done(w.key)
@@ -237,5 +237,5 @@ def check(
                 ping(f"Review ready: {w.key}", f"{w.title}. {detail}", w.url)
             else:
                 log(f"auto: review of {w.key} failed: {detail[:300]}")
-                ping(f"Review failed: {w.key}", f"{w.title}. Run prr review {w.key} to see why.", w.url)
+                ping(f"Review failed: {w.key}", f"{w.title}. Run steward pr {w.key} to see why.", w.url)
     return 0

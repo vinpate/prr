@@ -12,9 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from prr import cli
-from prr.github import GhError, GitHub
-from prr.runner import StageResult, StageSpec
+from steward import cli
+from steward.github import GhError, GitHub
+from steward.runner import StageResult, StageSpec
 
 
 def run_cli(capsys, argv, runner=None, gh=None):
@@ -29,11 +29,11 @@ def sh(*args: str, cwd: Path | None = None) -> str:
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    """Isolated HOME, prr dirs, git identity and notification log."""
+    """Isolated HOME, steward dirs, git identity and notification log."""
     home = tmp_path / "home"
     home.mkdir()
     for k in list(os.environ):
-        if k.startswith(("PRR_", "XDG_")) or k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+        if k.startswith(("STEWARD_", "XDG_")) or k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
             monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("HOME", str(home))
     gitcfg = tmp_path / "gitconfig"
@@ -45,8 +45,8 @@ def env(tmp_path, monkeypatch):
     script = tmp_path / "notify.sh"
     script.write_text(f'#!/bin/sh\nprintf "%s|%s|%s\\n" "$1" "$2" "$3" >> "{notify_log}"\n')
     script.chmod(0o755)
-    monkeypatch.setenv("PRR_NOTIFY_CMD", str(script))
-    monkeypatch.setenv("PRR_REMOTE_BASE", str(tmp_path / "remote"))
+    monkeypatch.setenv("STEWARD_NOTIFY_CMD", str(script))
+    monkeypatch.setenv("STEWARD_REMOTE_BASE", str(tmp_path / "remote"))
     return {"tmp": tmp_path, "home": home, "notify_log": notify_log}
 
 
@@ -149,8 +149,8 @@ class FakeGitHub(GitHub):
             raise GhError(f"no PR {repo}#{number}")
         return dict(self.prs[(repo, number)])
 
-    def clone_bare(self, repo, dest):  # pragma: no cover - PRR_REMOTE_BASE is used in tests
-        raise AssertionError("tests clone through PRR_REMOTE_BASE")
+    def clone_bare(self, repo, dest):  # pragma: no cover - STEWARD_REMOTE_BASE is used in tests
+        raise AssertionError("tests clone through STEWARD_REMOTE_BASE")
 
     def search(self, *flags):
         self.calls.append(("search", flags))
@@ -237,7 +237,7 @@ def gh(remote):
 
 @pytest.fixture
 def cli_bin():
-    """The Claude Code binary bundled with the SDK (what prr really runs)."""
+    """The Claude Code binary bundled with the SDK (what steward really runs)."""
     import claude_agent_sdk
     p = Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude"
     if not p.exists():

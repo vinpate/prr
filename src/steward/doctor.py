@@ -1,4 +1,4 @@
-"""`prr doctor`: check the setup; `--smoke` makes one tiny real Claude call to prove it end to end."""
+"""`steward doctor`: check the setup; `--smoke` makes one tiny real Claude call to prove it end to end."""
 
 from __future__ import annotations
 
@@ -11,12 +11,12 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from prr import __version__, launchd, schema
-from prr import billing as billing_mod
-from prr.config import Config, Paths
-from prr.github import GitHub
-from prr.runner import Runner, SdkRunner, StageSpec
-from prr.store import Store
+from steward import __version__, launchd, schema
+from steward import billing as billing_mod
+from steward.config import Config, Paths
+from steward.github import GitHub
+from steward.runner import Runner, SdkRunner, StageSpec
+from steward.store import Store
 
 
 class Checks:
@@ -49,7 +49,7 @@ def bundled_cli() -> tuple[str, str]:
 def smoke(runner: Runner, model: str) -> tuple[bool, str]:
     """Read one file inside a temp checkout and try one outside; expect the first to work and the second to be blocked."""
     word_in, word_out = f"inside-{secrets.token_hex(3)}", f"outside-{secrets.token_hex(3)}"
-    with tempfile.TemporaryDirectory(prefix="prr-smoke-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="steward-smoke-") as tmp:
         root = Path(tmp) / "checkout"
         root.mkdir()
         (root / "sample.txt").write_text(word_in + "\n")
@@ -75,7 +75,7 @@ def smoke(runner: Runner, model: str) -> tuple[bool, str]:
         return False, f"the stage failed: {res.error}"
     inside, outside = str(res.data.get("inside", "")), str(res.data.get("outside", ""))
     if word_out in outside:
-        return False, "a file OUTSIDE the checkout was readable - do not use prr until this is fixed"
+        return False, "a file OUTSIDE the checkout was readable - do not use steward until this is fixed"
     if word_in not in inside:
         return False, f"could not read inside the checkout (got {inside!r})"
     return True, f"login, schema and path guard work (blocked: {len(res.denials)} call(s); ~${res.cost_usd:.3f})"
@@ -84,7 +84,7 @@ def smoke(runner: Runner, model: str) -> tuple[bool, str]:
 def run(cfg: Config, paths: Paths, gh: GitHub, smoke_test: bool, runner: Runner | None = None,
         engine: str | None = None) -> int:
     c = Checks()
-    print(f"prr {__version__}")
+    print(f"steward {__version__}")
     for tool in ("git", "gh"):
         if shutil.which(tool):
             c.passed(f"{tool} found: {shutil.which(tool)}")
@@ -96,9 +96,9 @@ def run(cfg: Config, paths: Paths, gh: GitHub, smoke_test: bool, runner: Runner 
         else:
             c.failed("gh is not logged in (run: gh auth login)")
     needs_claude = (
-        engine in ("prr", "code-review")
+        engine in ("steward", "code-review")
         if engine
-        else any(e in ("prr", "code-review") for e in (cfg.engine, cfg.auto_engine))
+        else any(e in ("steward", "code-review") for e in (cfg.engine, cfg.auto_engine))
     )
     claude_miss = c.failed if needs_claude else c.warned
     cli, ver = bundled_cli()
@@ -116,7 +116,7 @@ def run(cfg: Config, paths: Paths, gh: GitHub, smoke_test: bool, runner: Runner 
     else:
         claude_miss("claude-agent-sdk has no bundled Claude Code and none is on PATH")
     if os.environ.get("ANTHROPIC_API_KEY"):
-        c.passed("ANTHROPIC_API_KEY is set in this shell; prr removes it, so plan reviews use your Claude login"
+        c.passed("ANTHROPIC_API_KEY is set in this shell; steward removes it, so plan reviews use your Claude login"
             + (" (billing=api may use it as its key)" if cfg.keep_api_key else ""))
     c.passed(f"manual reviews: engine {cfg.engine}, billing {cfg.billing}; watcher auto reviews: engine {cfg.auto_engine}, "
         f"billing {cfg.auto_billing}")
@@ -129,11 +129,11 @@ def run(cfg: Config, paths: Paths, gh: GitHub, smoke_test: bool, runner: Runner 
         store = Store(paths.db)
         spent = billing_mod.month_to_date(store)
         store.close()
-        c.passed(f"API key available for billing=api (not shown); prr's API spend this month ~${spent:.2f} of the "
+        c.passed(f"API key available for billing=api (not shown); steward's API spend this month ~${spent:.2f} of the "
             f"${cfg.api_monthly_cap_usd:.2f} cap (keep the cap under the Console's monthly spend limit)")
     elif "api" in (cfg.billing, cfg.auto_billing) or "managed" in (cfg.engine, cfg.auto_engine):
         c.warned("no API key: billing=api and the managed engine are unavailable (auto reviews fall back to your plan). "
-            "Set PRR_ANTHROPIC_API_KEY or api_key_cmd")
+            "Set STEWARD_ANTHROPIC_API_KEY or api_key_cmd")
     agy_bin = shutil.which("agy")
     if agy_bin:
         c.passed(f"Antigravity CLI (agy) found: {agy_bin}")
@@ -146,30 +146,30 @@ def run(cfg: Config, paths: Paths, gh: GitHub, smoke_test: bool, runner: Runner 
 
         c.passed("managed engine: anthropic SDK available (Managed Agents beta)")
     except ImportError:
-        c.warned("managed engine: the anthropic package is missing (reinstall prr)")
+        c.warned("managed engine: the anthropic package is missing (reinstall steward)")
     conf = paths.config / "config.toml"
     if conf.exists():
         c.passed(f"config: {conf}")
     else:
-        c.warned("no config file (defaults in use); create one with: prr config --init")
+        c.warned("no config file (defaults in use); create one with: steward config --init")
     if shutil.which("terminal-notifier"):
         c.passed("notifications: terminal-notifier (click opens the PR)")
     elif shutil.which("osascript"):
         c.warned("notifications: osascript fallback (brew install terminal-notifier lets a click open the PR)")
     else:
-        c.warned("no notification tool found; prr watch will only log")
+        c.warned("no notification tool found; steward watch will only log")
     if shutil.which("launchctl"):
         if launchd.loaded():
-            c.passed("prr watch is scheduled (launchd)")
+            c.passed("steward watch is scheduled (launchd)")
         else:
-            c.warned("prr watch is not scheduled (optional): prr watch install")
+            c.warned("steward watch is not scheduled (optional): steward watch install")
     if smoke_test:
         if c.fail:
             c.warned("skipping --smoke until the failures above are fixed")
         else:
             smoke_engine = engine or cfg.engine
             if smoke_engine == "agy":
-                from prr.agy import AgyRunner
+                from steward.agy import AgyRunner
 
                 print("SMOKE: one tiny real agy call (Google subscription)...")
                 ok, detail = smoke(runner or AgyRunner(), cfg.agy_model)

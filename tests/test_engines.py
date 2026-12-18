@@ -10,9 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from prr import app, billing, runner
-from prr.config import Config, Paths
-from prr.store import Store
+from steward import app, billing, runner
+from steward.config import Config, Paths
+from steward.store import Store
 from tests import mock_managed
 from tests.conftest import FINDING_A, FakeRunner, run_cli
 
@@ -52,10 +52,10 @@ def test_api_billing_key_sources_caps_and_fallback(env, store, monkeypatch, tmp_
     cfg.api_key_cmd = str(script)
     b = billing.resolve(cfg, store, "api")
     assert b.env == {"ANTHROPIC_API_KEY": "sk-from-cmd"} and b.budget_usd == 2.0
-    monkeypatch.setenv("PRR_ANTHROPIC_API_KEY", "sk-from-env")
+    monkeypatch.setenv("STEWARD_ANTHROPIC_API_KEY", "sk-from-env")
     assert billing.resolve(cfg, store, "api").api_key == "sk-from-env"
     cfg.api_key_cmd = "false"
-    monkeypatch.delenv("PRR_ANTHROPIC_API_KEY")
+    monkeypatch.delenv("STEWARD_ANTHROPIC_API_KEY")
     with pytest.raises(billing.BillingError, match="exited"):
         billing.resolve(cfg, store, "api")
     b = billing.resolve(cfg, store, "api", auto=True)  # a failing key command never fails an auto review
@@ -75,27 +75,27 @@ def test_api_billing_key_sources_caps_and_fallback(env, store, monkeypatch, tmp_
 
 
 def test_choose_routes_engines_to_the_right_billing(env, store, monkeypatch):
-    monkeypatch.setenv("PRR_ANTHROPIC_API_KEY", "sk-x")
+    monkeypatch.setenv("STEWARD_ANTHROPIC_API_KEY", "sk-x")
     cfg = Config()
     assert app.choose(cfg, store, app.ReviewOptions())[1].name == "plan"  # manual reviews: Max plan
     assert app.choose(cfg, store, app.ReviewOptions(auto=True))[1].name == "api"  # watcher: API credits
     assert app.choose(cfg, store, app.ReviewOptions(engine="managed"))[1].name == "api"
     with pytest.raises(app.UserError, match="API credits only"):
         app.choose(cfg, store, app.ReviewOptions(engine="managed", billing="plan"))
-    monkeypatch.delenv("PRR_ANTHROPIC_API_KEY")
+    monkeypatch.delenv("STEWARD_ANTHROPIC_API_KEY")
     with pytest.raises(app.UserError, match="api_key_cmd"):
         app.choose(cfg, store, app.ReviewOptions(engine="managed", auto=True))  # no silent fallback for managed
 
 
 def test_runner_gets_the_key_only_for_api(env, store, monkeypatch):
-    monkeypatch.setenv("PRR_ANTHROPIC_API_KEY", "sk-x")
+    monkeypatch.setenv("STEWARD_ANTHROPIC_API_KEY", "sk-x")
     cfg = Config()
-    _, plan = app.choose(cfg, store, app.ReviewOptions(engine="prr", billing="plan"))
-    assert isinstance(app.make_runner("prr", plan, cfg, store), runner.SdkRunner)
-    assert "ANTHROPIC_API_KEY" not in app.make_runner("prr", plan, cfg, store).extra_env
-    _, api = app.choose(cfg, store, app.ReviewOptions(engine="prr", billing="api"))
-    assert app.make_runner("prr", api, cfg, store).extra_env["ANTHROPIC_API_KEY"] == "sk-x"
-    from prr.managed import ManagedRunner
+    _, plan = app.choose(cfg, store, app.ReviewOptions(engine="steward", billing="plan"))
+    assert isinstance(app.make_runner("steward", plan, cfg, store), runner.SdkRunner)
+    assert "ANTHROPIC_API_KEY" not in app.make_runner("steward", plan, cfg, store).extra_env
+    _, api = app.choose(cfg, store, app.ReviewOptions(engine="steward", billing="api"))
+    assert app.make_runner("steward", api, cfg, store).extra_env["ANTHROPIC_API_KEY"] == "sk-x"
+    from steward.managed import ManagedRunner
     assert isinstance(app.make_runner("managed", api, cfg, store), ManagedRunner)
     # a token helper that fails must stop the review, even if it printed something
     bad = Config(managed_source="github", github_token_cmd="sh -c 'echo ghp_x; exit 1'")
@@ -104,18 +104,18 @@ def test_runner_gets_the_key_only_for_api(env, store, monkeypatch):
 
 
 def test_api_review_is_recorded_and_key_never_written(env, remote, gh, capsys, monkeypatch):
-    monkeypatch.setenv("PRR_ANTHROPIC_API_KEY", "sk-secret-value")
+    monkeypatch.setenv("STEWARD_ANTHROPIC_API_KEY", "sk-secret-value")
     rc, out, err = run_cli(capsys, ["acme/mono#7", "-q", "--light", "--billing", "api"], FakeRunner(), gh)
     assert rc == 0, err
     data = report_json(out)
-    assert data["billing"] == "api" and data["engine"] == "prr"
+    assert data["billing"] == "api" and data["engine"] == "steward"
     paths = Paths.from_env()
     for f in list(paths.reviews.iterdir()) + [paths.db]:
         assert b"sk-secret-value" not in f.read_bytes()
     assert "API credits (Console)" in err and "cap $2.00" in err
     rc, out, _ = run_cli(capsys, ["stats"], None, gh)
-    assert "prr / api" in out and "API credits spent by prr this month" in out
-    monkeypatch.delenv("PRR_ANTHROPIC_API_KEY")
+    assert "steward / api" in out and "API credits spent by steward this month" in out
+    monkeypatch.delenv("STEWARD_ANTHROPIC_API_KEY")
     rc, _, err = run_cli(capsys, ["acme/mono#7", "-q", "--billing", "api"], FakeRunner(), gh)
     assert rc == 1 and "api_key_cmd" in err
 
@@ -148,8 +148,8 @@ def test_code_review_engine(env, remote, gh, capsys):
     spec = fr.specs[0]
     assert spec.name == "code-review" and spec.preset and spec.allow_git
     assert re.fullmatch(r"/code-review high [0-9a-f]{40}\.\.\.[0-9a-f]{40}", spec.prompt)
-    assert spec.schema is None  # the skill returns a JSON array as text; prr validates it with CodeReviewOutput
-    assert [s.name for s in fr.specs] == ["code-review", "verifier"]  # /code-review does not verify; prr does
+    assert spec.schema is None  # the skill returns a JSON array as text; steward validates it with CodeReviewOutput
+    assert [s.name for s in fr.specs] == ["code-review", "verifier"]  # /code-review does not verify; steward does
     data = report_json(out)
     f = data["findings"][0]
     assert data["engine"] == "code-review" and f["source"] == "code-review" and f["verdict"] == "CONFIRMED"
@@ -158,7 +158,7 @@ def test_code_review_engine(env, remote, gh, capsys):
 
 
 def test_code_review_without_verify(env, remote, gh, capsys, monkeypatch):
-    monkeypatch.setenv("PRR_VERIFY", "false")
+    monkeypatch.setenv("STEWARD_VERIFY", "false")
     fr = FakeRunner(outputs={"code-review": [CR]})
     _, out, _ = run_cli(capsys, ["acme/mono#7", "-q", "--engine", "code-review"], fr, gh)
     data = report_json(out)
@@ -211,9 +211,9 @@ def test_managed_engine_through_the_real_anthropic_sdk(env, remote, gh, capsys, 
 
     server = mock_managed.start(script)
     monkeypatch.setenv("ANTHROPIC_BASE_URL", mock_managed.url(server))
-    monkeypatch.setenv("PRR_ANTHROPIC_API_KEY", "sk-ant-test-managed")
-    monkeypatch.setenv("PRR_MODEL", "opus")  # Claude Code aliases, as in a real config: the API takes only full IDs
-    monkeypatch.setenv("PRR_VERIFIER_MODEL", "fable")
+    monkeypatch.setenv("STEWARD_ANTHROPIC_API_KEY", "sk-ant-test-managed")
+    monkeypatch.setenv("STEWARD_MODEL", "opus")  # Claude Code aliases, as in a real config: the API takes only full IDs
+    monkeypatch.setenv("STEWARD_VERIFIER_MODEL", "fable")
     rc, out, err = run_cli(capsys, ["acme/mono#7", "-q", "--light", "--engine", "managed"], None, gh)
     assert rc == 0, err
     data = report_json(out)
@@ -280,14 +280,14 @@ def test_managed_agents_carry_effort(env, remote, gh, capsys, monkeypatch):
 
     server = mock_managed.start(script)
     monkeypatch.setenv("ANTHROPIC_BASE_URL", mock_managed.url(server))
-    monkeypatch.setenv("PRR_ANTHROPIC_API_KEY", "sk-ant-test-managed")
-    monkeypatch.setenv("PRR_MODEL", "opus")
-    monkeypatch.setenv("PRR_VERIFIER_MODEL", "fable")
-    monkeypatch.setenv("PRR_VERIFIER_EFFORT", "max")
+    monkeypatch.setenv("STEWARD_ANTHROPIC_API_KEY", "sk-ant-test-managed")
+    monkeypatch.setenv("STEWARD_MODEL", "opus")
+    monkeypatch.setenv("STEWARD_VERIFIER_MODEL", "fable")
+    monkeypatch.setenv("STEWARD_VERIFIER_EFFORT", "max")
 
     def review(effort: str) -> int:
         """Run one review at this finder effort; return how many agents exist."""
-        monkeypatch.setenv("PRR_EFFORT", effort)
+        monkeypatch.setenv("STEWARD_EFFORT", effort)
         rc, _, err = run_cli(capsys, ["acme/mono#7", "-q", "--light", "--engine", "managed"], None, gh)
         assert rc == 0, err
         return sum(1 for _, p, _, _ in server.log if p == "/v1/agents")
@@ -304,7 +304,7 @@ def test_managed_agents_carry_effort(env, remote, gh, capsys, monkeypatch):
 def test_managed_stage_without_report_fails_cleanly(env, remote, gh, capsys, monkeypatch):
     server = mock_managed.start(lambda agent, session, text: None)
     monkeypatch.setenv("ANTHROPIC_BASE_URL", mock_managed.url(server))
-    monkeypatch.setenv("PRR_ANTHROPIC_API_KEY", "sk-ant-test-managed")
+    monkeypatch.setenv("STEWARD_ANTHROPIC_API_KEY", "sk-ant-test-managed")
     rc, out, err = run_cli(capsys, ["acme/mono#7", "-q", "--light", "--engine", "managed"], None, gh)
     data = report_json(out)
     assert rc == 1 and data["status"] == "failed"
@@ -315,8 +315,8 @@ def test_managed_stage_without_report_fails_cleanly(env, remote, gh, capsys, mon
 def test_managed_stage_that_never_started_costs_nothing(env, remote, gh, capsys, monkeypatch, store):
     server = mock_managed.start(lambda agent, session, text: {"findings": []})
     monkeypatch.setenv("ANTHROPIC_BASE_URL", mock_managed.url(server))
-    monkeypatch.setenv("PRR_ANTHROPIC_API_KEY", "sk-ant-test-managed")
-    monkeypatch.setenv("PRR_MODEL", "claude-unknown-1")  # agents.create answers 400: no session ever exists
+    monkeypatch.setenv("STEWARD_ANTHROPIC_API_KEY", "sk-ant-test-managed")
+    monkeypatch.setenv("STEWARD_MODEL", "claude-unknown-1")  # agents.create answers 400: no session ever exists
     rc, out, _ = run_cli(capsys, ["acme/mono#7", "-q", "--light", "--engine", "managed"], None, gh)
     data = report_json(out)
     assert rc == 1 and data["status"] == "failed" and not server.sessions
@@ -335,7 +335,7 @@ def test_managed_stage_cost(env, remote, gh, capsys, monkeypatch, answer, list_c
     server = mock_managed.start(lambda agent, session, text: answer)  # None: the agent never calls report
     server.list_cost, server.status = list_cost, status
     monkeypatch.setenv("ANTHROPIC_BASE_URL", mock_managed.url(server))
-    monkeypatch.setenv("PRR_ANTHROPIC_API_KEY", "sk-ant-test-managed")
+    monkeypatch.setenv("STEWARD_ANTHROPIC_API_KEY", "sk-ant-test-managed")
     _, out, _ = run_cli(capsys, ["acme/mono#7", "-q", "--light", "--engine", "managed"], None, gh)
     data = report_json(out)
     assert data["status"] == ("failed" if answer is None else "ok") and len(server.sessions) == 2
@@ -346,7 +346,7 @@ def test_repo_tarball_excludes_git_staging_and_links(tmp_path):
     import io
     import tarfile
 
-    from prr.managed import repo_tarball
+    from steward.managed import repo_tarball
     (tmp_path / ".git").write_text("gitdir: elsewhere")
     (tmp_path / ".pr-review").mkdir()
     (tmp_path / ".pr-review/context.md").write_text("x")
@@ -360,12 +360,12 @@ def test_repo_tarball_excludes_git_staging_and_links(tmp_path):
 def test_managed_github_source(env, remote, gh, capsys, monkeypatch, tmp_path):
     server = mock_managed.start(lambda agent, session, text: {"findings": []})
     monkeypatch.setenv("ANTHROPIC_BASE_URL", mock_managed.url(server))
-    monkeypatch.setenv("PRR_ANTHROPIC_API_KEY", "sk-ant-test-managed")
-    monkeypatch.setenv("PRR_MANAGED_SOURCE", "github")
+    monkeypatch.setenv("STEWARD_ANTHROPIC_API_KEY", "sk-ant-test-managed")
+    monkeypatch.setenv("STEWARD_MANAGED_SOURCE", "github")
     tok = tmp_path / "tok"
     tok.write_text("#!/bin/sh\necho github_pat_readonly\n")
     tok.chmod(0o755)
-    monkeypatch.setenv("PRR_GITHUB_TOKEN_CMD", str(tok))
+    monkeypatch.setenv("STEWARD_GITHUB_TOKEN_CMD", str(tok))
     rc, out, err = run_cli(capsys, ["acme/mono#7", "-q", "--light", "--engine", "managed"], None, gh)
     assert rc == 0, err
     s = next(b for m, p, b, _ in server.log if m == "POST" and p == "/v1/sessions")
@@ -389,7 +389,7 @@ def model_version(model_id: str) -> tuple[str, tuple[int, int]]:
 def test_model_ids_are_the_sdks_newest():
     """Each alias maps to an ID the pinned SDK lists for Managed Agents, and to the newest of its family there, so an
     SDK upgrade that adds a newer model to a mapped family fails here until MODEL_IDS moves."""
-    from prr.managed import MODEL_IDS
+    from steward.managed import MODEL_IDS
 
     sdk = mock_managed.SDK_MODEL_IDS
     assert sdk  # the SDK's type still has the shape SDK_MODEL_IDS reads
@@ -409,13 +409,13 @@ def test_model_ids_are_the_sdks_newest():
     (None, None, None),  # no list_cost
 ])
 def test_list_cost_reads_only_whole_us_cents(amount, currency, usd):
-    from prr.managed import usd_from_cents
+    from steward.managed import usd_from_cents
     assert usd_from_cents(amount, currency) == usd
 
 
 @pytest.mark.parametrize(("usd", "cents"), [(0.75, "75"), (0.375, "37"), (0.004, "1")])
 def test_budget_is_whole_cents_rounded_down_and_at_least_one(usd, cents):
-    from prr.managed import budget_cents
+    from steward.managed import budget_cents
     assert budget_cents(usd) == cents
 
 

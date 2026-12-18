@@ -4,7 +4,7 @@ plan  Your Claude login. Uses your Claude Code usage limits. Default for reviews
 api   A Console API key, billed to its Console organization; never touches your Claude Code limits.
       Default for reviews the watcher starts on its own.
 
-The key is never stored by prr: it comes from PRR_ANTHROPIC_API_KEY or from `api_key_cmd`, run
+The key is never stored by steward: it comes from STEWARD_ANTHROPIC_API_KEY or from `api_key_cmd`, run
 without a shell, and is passed only to the Claude processes of that review.
 """
 
@@ -16,8 +16,8 @@ import subprocess
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
-from prr.config import Config
-from prr.store import Store
+from steward.config import Config
+from steward.store import Store
 
 
 class BillingError(RuntimeError):
@@ -53,7 +53,7 @@ def run_secret_cmd(cmd: str, setting: str) -> str:
 
 
 def api_key(cfg: Config) -> str:
-    key = os.environ.get("PRR_ANTHROPIC_API_KEY", "").strip()
+    key = os.environ.get("STEWARD_ANTHROPIC_API_KEY", "").strip()
     if not key and cfg.keep_api_key:
         key = os.environ.get("ANTHROPIC_API_KEY", "").strip()  # older setting: use the key from your shell
     if key:
@@ -88,8 +88,8 @@ def resolve(cfg: Config, store: Store, name: str, *, auto: bool = False) -> Bill
         if not key:
             if auto:
                 return resolve(cfg, store, "plan")
-            raise BillingError("billing=api needs a Console API key: set api_key_cmd in ~/.config/prr/config.toml "
-                               "or PRR_ANTHROPIC_API_KEY (create the key in Console > Keys)")
+            raise BillingError("billing=api needs a Console API key: set api_key_cmd in ~/.config/steward/config.toml "
+                               "or STEWARD_ANTHROPIC_API_KEY (create the key in Console > Keys)")
         spent = month_to_date(store)
         left = round(cfg.api_monthly_cap_usd - spent, 2)
         # a remainder under half a cent rounds to $0, and a $0 budget would mean no cap at all

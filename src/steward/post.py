@@ -5,8 +5,8 @@ Everything posted reads as your own review: the findings, with no note on how th
 
 from __future__ import annotations
 
-from prr.findings import Finding, comment_body
-from prr.report import safe_md
+from steward.findings import Finding, comment_body
+from steward.report import safe_md
 
 
 def _count_phrase(count: int, singular: str, plural: str) -> str:
